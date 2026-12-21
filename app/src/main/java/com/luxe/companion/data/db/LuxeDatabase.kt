@@ -53,7 +53,14 @@ data class ShotEntity(
      * run is [seconds] minus this. Null when the pump was not heard (tapped by hand).
      */
     val mainStartS: Double? = null,
-)
+    /** Coffee in the basket, weighed after grinding (tare the empty portafilter). Null when not weighed. */
+    val doseG: Double? = null,
+    /** Grinder scale max when this shot was pulled (25 on full-size, 60 on Mini; null = legacy 25). */
+    val grindMax: Int? = null,
+) {
+    /** Effective grind scale max (legacy rows without [grindMax] were pulled on a 1..25 grinder). */
+    val scale: Int get() = grindMax ?: com.luxe.companion.data.machine.MachineFacts.GRIND_COARSEST
+}
 
 /**
  * A puck photo from the owner's Pixel (uploaded through the QR page). The before-brew photo is
@@ -100,6 +107,9 @@ interface LuxeDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putAll(settings: List<SettingEntity>)
 
+    @Query("DELETE FROM setting WHERE name = :name")
+    suspend fun deleteSetting(name: String)
+
     @Query("SELECT * FROM bean WHERE active = 1 ORDER BY id DESC LIMIT 1")
     fun activeBean(): Flow<BeanEntity?>
 
@@ -124,6 +134,12 @@ interface LuxeDao {
 
     @Query("UPDATE shot SET yieldMl = :yieldMl WHERE id = :id")
     suspend fun setYield(id: Long, yieldMl: Double)
+
+    @Query("UPDATE shot SET doseG = :doseG WHERE id = :id")
+    suspend fun setDose(id: Long, doseG: Double?)
+
+    @Query("UPDATE shot SET strengthDots = :dots WHERE id = :id")
+    suspend fun setStrength(id: Long, dots: Int)
 
     @Query("UPDATE shot SET taste = :taste WHERE id = :id")
     suspend fun setTaste(id: Long, taste: String?)
@@ -151,7 +167,7 @@ interface LuxeDao {
     fun shots(): Flow<List<ShotEntity>>
 }
 
-@Database(entities = [BeanEntity::class, ShotEntity::class, SettingEntity::class, PuckEntity::class], version = 5, exportSchema = false)
+@Database(entities = [BeanEntity::class, ShotEntity::class, SettingEntity::class, PuckEntity::class], version = 7, exportSchema = false)
 abstract class LuxeDatabase : RoomDatabase() {
     abstract fun dao(): LuxeDao
 
@@ -187,12 +203,25 @@ abstract class LuxeDatabase : RoomDatabase() {
             }
         }
 
+        private val V5_V6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE shot ADD COLUMN doseG REAL")
+            }
+        }
+
+        /** v7: grinder scale max per shot (25 full-size, 60 Mini; null = legacy 25). */
+        internal val V6_V7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE shot ADD COLUMN grindMax INTEGER")
+            }
+        }
+
         @Volatile
         private var instance: LuxeDatabase? = null
 
         fun get(context: Context): LuxeDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, LuxeDatabase::class.java, "luxe.db")
-                .addMigrations(V1_V2, V2_V3, V3_V4, V4_V5)
+                .addMigrations(V1_V2, V2_V3, V3_V4, V4_V5, V5_V6, V6_V7)
                 .build().also { instance = it }
         }
     }

@@ -87,6 +87,7 @@ import com.luxe.companion.data.Coach
 import com.luxe.companion.data.CoachAdvice
 import com.luxe.companion.data.CoachNote
 import com.luxe.companion.data.CoachStep
+import com.luxe.companion.data.BandKind
 import com.luxe.companion.data.Level
 import com.luxe.companion.data.PuckIssue
 import com.luxe.companion.data.db.PuckEntity
@@ -94,6 +95,7 @@ import com.luxe.companion.data.db.file
 import com.luxe.companion.data.Reading
 import com.luxe.companion.data.Reason
 import com.luxe.companion.data.Source
+import com.luxe.companion.data.Support
 import com.luxe.companion.data.db.BeanEntity
 import com.luxe.companion.data.Taste
 import com.luxe.companion.data.db.ShotEntity
@@ -112,9 +114,12 @@ import com.luxe.companion.ui.components.Txt
 import com.luxe.companion.ui.components.core
 import com.luxe.companion.ui.components.glass
 import com.luxe.companion.ui.components.press
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.luxe.companion.ui.components.steel
 import com.luxe.companion.ui.theme.LocalAppLocale
 import com.luxe.companion.ui.theme.LocalLuxe
+import com.luxe.companion.ui.theme.LocalMachineProfile
 import com.luxe.companion.ui.components.Gap
 import com.luxe.companion.ui.components.fadeBottom
 import java.util.Locale
@@ -122,7 +127,10 @@ import kotlin.math.roundToInt
 
 /** Rate a shot and get one next step (manual first, community tip apart). */
 @Composable
-fun CoachScreen(vm: LuxeViewModel, shotId: Long, onSaved: () -> Unit, onGone: () -> Unit) {
+fun CoachScreen(
+    vm: LuxeViewModel, shotId: Long, onSaved: () -> Unit, onGone: () -> Unit, startDetails: Boolean = false,
+    onPuck: (() -> Unit)? = null, onSupport: (() -> Unit)? = null,
+) {
     val shots by vm.shots.collectAsState()
     val pucks by vm.pucks.collectAsState()
     val beans by vm.beans.collectAsState()
@@ -141,7 +149,8 @@ fun CoachScreen(vm: LuxeViewModel, shotId: Long, onSaved: () -> Unit, onGone: ()
     val earlier = shots.filter { it.beanId == shot.beanId && it.drinkId == shot.drinkId && it.atMillis < shot.atMillis }
     // For the newest shot of this coffee and drink, the machine's RECOMMENDED value entered since then wins.
     val newest = shots.none { it.beanId == shot.beanId && it.drinkId == shot.drinkId && it.atMillis > shot.atMillis }
-    val recNow = if (newest) BrewPrefs.rec(settings, shot.beanId?.toString() ?: "none", shot.drinkId) else null
+    val scale = shot.scale
+    val recNow = if (newest) BrewPrefs.rec(settings, shot.beanId?.toString() ?: "none", shot.drinkId, scale) else null
     // The after-brew puck photo of this shot: its class counts in the advice, and updates it when Gemini answers.
     val after = pucks.filter { it.shotId == shot.id && it.stage == "after" }.maxByOrNull { it.atMillis }
     val puck = PuckIssue.of(after?.issue)
@@ -154,6 +163,8 @@ fun CoachScreen(vm: LuxeViewModel, shotId: Long, onSaved: () -> Unit, onGone: ()
             recNow = recNow,
             history = shots,
             puck = puck,
+            grindMax = scale,
+            clicks = if (scale > MachineFacts.GRIND_COARSEST) 2 else 1,
         )
     }
     val just = System.currentTimeMillis() - shot.atMillis < 10 * 60_000
@@ -162,6 +173,7 @@ fun CoachScreen(vm: LuxeViewModel, shotId: Long, onSaved: () -> Unit, onGone: ()
     // Two steps: the question alone, then the evaluation slides in. A shot already rated opens on the evaluation.
     var evaluated by rememberSaveable(shotId) { mutableStateOf(shot.taste != null) }
     var armed by remember(shotId) { mutableStateOf<String?>(null) }
+    var details by rememberSaveable(shotId) { mutableStateOf(startDetails) }
     LaunchedEffect(armed) {
         if (armed != null) {
             delay(800)
@@ -188,82 +200,352 @@ fun CoachScreen(vm: LuxeViewModel, shotId: Long, onSaved: () -> Unit, onGone: ()
             }
         }
         if (t > 0f) {
-            Row(
-                Modifier.fillMaxSize().graphicsLayer { translationX = .45f * w * (1f - t); alpha = t },
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                /* ----- what the shot measured ----- */
-                Column(
-                    Modifier.width(340.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    Row(Modifier.rise(t, 0), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Txt(label, Modifier.weight(1f), size = 14.sp, weight = FontWeight.SemiBold, color = c.soft, lineHeight = 18.sp, maxLines = 2)
-                        taste?.let { ShotTaste(it) }
-                        LinkAction(stringResource(R.string.coach_change), arrow = false) { evaluated = false }
-                    }
-                    H(stringResource(R.string.coach_summary), 20.sp, Modifier.rise(t, 1))
-                    Summary(shot, reading, t)
-                    PuckTile(after, after != null && after.id in vm.analysing, Modifier.rise(t, 4)) { vm.reanalyse(it) }
-                    Box(Modifier.rise(t, 5)) { DeleteLink(onDelete = { vm.deleteShot(shot); onGone() }) }
-                }
-
-                /* ----- one next step ----- */
-                Column(
-                    Modifier.weight(1f).fillMaxHeight().rise(t, 2).glass(24.dp).padding(horizontal = 20.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Lab(
-                            stringResource(if (advice?.source == Source.COMMUNITY) R.string.coach_src_community else R.string.coach_src_manual),
-                            Modifier.weight(1f),
-                            color = if (advice?.source == Source.COMMUNITY) c.acc else c.mute,
-                            maxLines = 2,
+            // Only the newest shot of this coffee and drink sets the next guide: an old row reopened from the
+            // log must not overwrite what was set since.
+            val next = if (newest && advice != null) chosen?.let { changeSettings(it, shot) } ?: nextSettings(advice, shot) else emptyList()
+            val save = {
+                pick?.let { vm.rate(shot, it, next) }
+                if (differs) vm.put("gem.${shot.id}.pick", if (useGemini) "gemini" else "manual")
+                onSaved()
+            }
+            val retry = { if (taste != null && advice != null) vm.readShot(shot, taste, advice, force = true) }
+            Box(Modifier.fillMaxSize().graphicsLayer { translationX = .45f * w * (1f - t); alpha = t }) {
+                AnimatedContent(details, transitionSpec = { fadeIn(tween(250)) togetherWith fadeOut(tween(150)) }, label = "details") { open ->
+                    if (open) {
+                        Details(
+                            vm, shot, label, reading, taste, advice, bean, gem, beanInfo, after, retry,
+                            onBack = { details = false }, onGone = onGone, onPuck = onPuck,
                         )
-                        GemBadge(gem)
-                    }
-                    AnimatedContent(
-                        advice?.step to pick,
-                        Modifier.weight(1f).fillMaxWidth(),
-                        transitionSpec = { (fadeIn(tween(400)) + slideInVertically(tween(500)) { it / 24 }) togetherWith fadeOut(tween(120)) },
-                        label = "coachSwap",
-                    ) { _ ->
-                        if (advice == null || taste == null) {
-                            Txt(stringResource(R.string.coach_pick), size = 16.sp, color = c.soft, lineHeight = 22.sp)
-                        } else {
-                            // Scrolls when the notes run long, so nothing is ever cut off.
-                            val scroll = rememberScrollState()
-                            Column(
-                                Modifier.fillMaxSize()
-                                    .then(if (scroll.canScrollForward) Modifier.fadeBottom(.8f) else Modifier)
-                                    .verticalScroll(scroll),
-                            ) {
-                                Advice(
-                                    shot, taste, advice, bean, gem, useGemini, { useGemini = it }, beanInfo,
-                                    onRetry = { vm.readShot(shot, taste, advice, force = true) },
-                                )
-                                Gap(h = 16.dp)
-                            }
-                        }
-                    }
-                    // Only the newest shot of this coffee and drink sets the next guide: an old row reopened from the
-                    // log must not overwrite what was set since.
-                    val next = if (newest && advice != null) chosen?.let { changeSettings(it, shot) } ?: nextSettings(advice, shot) else emptyList()
-                    if (next.isNotEmpty()) {
-                        val locale = LocalAppLocale.current
-                        Txt(
-                            stringResource(R.string.coach_applies, shotDrinkName(shot).lowercase(locale), chosen?.let { changeLabel(it) } ?: nextLabel(advice!!)),
-                            Modifier.fillMaxWidth().padding(bottom = 8.dp), size = 14.sp, color = c.soft, maxLines = 2,
+                    } else {
+                        val balancedCount = shots.count { it.id != shot.id && it.taste == "balanced" } +
+                            (if (taste == Taste.BALANCED) 1 else 0)
+                        val showMilestone = onSupport != null && taste == Taste.BALANCED &&
+                            Support.shouldShowMilestone(balancedCount, settings)
+                        Verdict(
+                            shot, label, reading, taste, advice, bean, gem, useGemini, { useGemini = it }, after,
+                            analysing = after != null && after.id in vm.analysing, t = t,
+                            saveLabel = stringResource(if (next.isNotEmpty()) R.string.coach_save_apply else R.string.coach_save),
+                            onChange = { evaluated = false }, onDetails = { details = true }, onSave = save,
+                            setStrength = { dots -> vm.setShotStrength(shot.id, dots) }, reanalyse = { vm.reanalyse(it) },
+                            onPuck = onPuck,
+                            milestoneBalanced = if (showMilestone) balancedCount else null,
+                            onOpenSupport = { vm.put(Support.NUDGE_KEY, "dismissed"); onSupport?.invoke() },
+                            onDismissSupport = { vm.put(Support.NUDGE_KEY, "dismissed") },
                         )
-                    }
-                    Cta(stringResource(if (next.isNotEmpty()) R.string.coach_save_apply else R.string.coach_save), Modifier.fillMaxWidth()) {
-                        pick?.let { vm.rate(shot, it, next) }
-                        if (differs) vm.put("gem.${shot.id}.pick", if (useGemini) "gemini" else "manual")
-                        onSaved()
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * The evaluation (owner chose "calmer, Gemini visible", 2026-12-16): one number on the left (flow against the owner's
+ * balanced shots, or seconds when not weighed), and on the right one verdict, the one lever that moves, one line of why
+ * (Gemini's when it agrees), Gemini's other idea in one line when it differs, and one button. The rest is in Details.
+ */
+@Composable
+private fun Verdict(
+    shot: ShotEntity, label: String, r: Reading, taste: Taste?, a: CoachAdvice?, bean: BeanEntity?,
+    gem: GemState?, useGemini: Boolean, onUse: (Boolean) -> Unit, puck: PuckEntity?, analysing: Boolean, t: Float,
+    saveLabel: String, onChange: () -> Unit, onDetails: () -> Unit, onSave: () -> Unit,
+    setStrength: (Int) -> Unit, reanalyse: (PuckEntity) -> Unit, onPuck: (() -> Unit)?,
+    milestoneBalanced: Int? = null, onOpenSupport: () -> Unit = {}, onDismissSupport: () -> Unit = {},
+) {
+    val c = LocalLuxe.current
+    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        // The left keeps the shot's numbers (owner, 2026-12-16: the column felt empty without them); it scrolls under a
+        // fade when the puck does not fit.
+        val left = rememberScrollState()
+        Column(
+            Modifier.width(340.dp).fillMaxHeight()
+                .then(if (left.canScrollForward) Modifier.fadeBottom(.88f) else Modifier)
+                .verticalScroll(left),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(Modifier.rise(t, 0), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Txt(label, Modifier.weight(1f), size = 14.sp, weight = FontWeight.SemiBold, color = c.soft, lineHeight = 18.sp, maxLines = 2)
+                taste?.let { ShotTaste(it) }
+                LinkAction(stringResource(R.string.coach_change), arrow = false, onClick = onChange)
+            }
+            Measure(r, calm = taste == Taste.BALANCED, modifier = Modifier.rise(t, 1))
+            if (taste != null) {
+                Summary(shot, r, t, calm = taste == Taste.BALANCED, setStrength = setStrength)
+                PuckTile(puck, analysing, Modifier.rise(t, 3), reanalyse, onPuck)
+            } else {
+                Txt(facts(shot, r), Modifier.rise(t, 2).padding(start = 4.dp), size = 14.sp, color = c.mute, maxLines = 2, lineHeight = 19.sp)
+            }
+        }
+        Column(
+            Modifier.weight(1f).fillMaxHeight().rise(t, 2).glass(24.dp).padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Lab(stringResource(R.string.coach_next), Modifier.weight(1f), color = c.mute, maxLines = 1)
+                GemBadge(gem)
+            }
+            val scroll = rememberScrollState()
+            Column(
+                Modifier.weight(1f).fillMaxWidth()
+                    .then(if (scroll.canScrollForward) Modifier.fadeBottom(.85f) else Modifier)
+                    .verticalScroll(scroll),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (a == null || taste == null) {
+                    Txt(stringResource(R.string.coach_pick), size = 16.sp, color = c.soft, lineHeight = 22.sp)
+                } else {
+                    Step(shot, taste, a, bean, gem, useGemini, onUse)
+                    if (milestoneBalanced != null) {
+                        SupportMilestonePill(milestoneBalanced, onOpen = onOpenSupport, onDismiss = onDismissSupport)
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                LinkAction(stringResource(R.string.coach_details), arrow = false, onClick = onDetails)
+                Cta(saveLabel, Modifier.weight(1f), onClick = onSave)
+            }
+        }
+    }
+}
+
+/** The one number: flow on a g/s bar when the cup was weighed, else the main run on the seconds bar. */
+@Composable
+private fun Measure(r: Reading, calm: Boolean, modifier: Modifier) {
+    val c = LocalLuxe.current
+    val fl = r.flowGs
+    val band = r.flowBand
+    val off = !calm && r.time != null && r.time != Level.OK
+    Column(modifier.fillMaxWidth().glass(20.dp).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Lab(stringResource(if (fl != null) R.string.coach_eyebrow_flow else R.string.coach_eyebrow_time))
+        val m = r.mainS
+        if (fl != null && band != null) {
+            Bar(fl, off, band.start, band.endInclusive, from = 1.0, to = 3.0)
+            Row { Txt(stringResource(R.string.coach_axis_slow), Modifier.weight(1f), size = 12.sp, color = c.mute); Txt(stringResource(R.string.coach_axis_fast), size = 12.sp, color = c.mute) }
+            val mine = r.bandKind == BandKind.PERSONAL_FLOW
+            // Fewer seconds for the cup = a faster flow.
+            // A balanced shot is never "off": its flow joins the owner's range.
+            val res = if (calm) R.string.coach_m_flow_calm else when (r.time) {
+                Level.LOW -> if (mine) R.string.coach_m_flow_fast else R.string.coach_m_flow_fast_ref
+                Level.HIGH -> if (mine) R.string.coach_m_flow_slow else R.string.coach_m_flow_slow_ref
+                else -> if (mine) R.string.coach_m_flow_ok else R.string.coach_m_flow_ok_ref
+            }
+            Txt(stringResource(res, s1(fl), s1(band.start), s1(band.endInclusive)), size = 15.sp, lineHeight = 20.sp, color = c.ink, maxLines = 3)
+        } else if (m != null) {
+            Bar(m, off, r.timeLow, r.timeHigh, from = 10.0, to = 40.0)
+            val where = if (r.timeBand != null) {
+                stringResource(
+                    when (r.time) { Level.LOW -> R.string.coach_time_low_mine; Level.HIGH -> R.string.coach_time_high_mine; else -> R.string.coach_time_ok_mine },
+                    s1(r.timeLow), s1(r.timeHigh),
+                )
+            } else {
+                stringResource(when (r.time) { Level.LOW -> R.string.coach_time_low; Level.HIGH -> R.string.coach_time_high; else -> R.string.coach_time_ok })
+            }
+            Txt(stringResource(if (r.timeEstimated) R.string.coach_time_est else R.string.coach_time, s1(m), where), size = 15.sp, lineHeight = 20.sp, color = c.ink, maxLines = 3)
+        } else {
+            Txt(stringResource(R.string.coach_m_none), size = 15.sp, lineHeight = 20.sp, color = c.soft, maxLines = 3)
+        }
+    }
+}
+
+/** "9 g → 39 g · 1:4.3 · 23 s · grind 14 · •• M": everything else measured, in one quiet line. */
+@Composable
+private fun facts(shot: ShotEntity, r: Reading): String {
+    val parts = mutableListOf<String>()
+    val cup = r.yieldG?.let { stringResource(R.string.value_g, num(it)) }
+    parts += when {
+        r.doseG != null && cup != null -> stringResource(R.string.value_g, num(r.doseG)) + " → " + cup
+        cup != null -> cup
+        else -> stringResource(R.string.coach_tile_not_weighed)
+    }
+    r.ratio?.let { parts += "1:" + s1(it) }
+    r.mainS?.let { parts += (if (r.timeEstimated) "~" else "") + s1(it) + " s" }
+    parts += stringResource(R.string.coach_facts_grind, shot.grindUsed)
+    parts += listOfNotNull(Strength.ofDots(shot.strengthDots)?.glyph, shot.brewTemp?.let { BrewTemp.of(it).label }).joinToString(" ")
+    return parts.filter { it.isNotBlank() }.joinToString(" · ")
+}
+
+/** A value on its scale [from]..[to], the band it is judged against, the value as a dot (amber when off). */
+@Composable
+private fun Bar(v: Double, off: Boolean, low: Double, high: Double, from: Double, to: Double) {
+    val c = LocalLuxe.current
+    Canvas(Modifier.fillMaxWidth().height(20.dp)) {
+        fun x(d: Double) = (((d - from) / (to - from)).coerceIn(0.0, 1.0) * size.width).toFloat()
+        val y = size.height / 2
+        val h = 4.dp.toPx()
+        drawRoundRect(c.track, Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h / 2))
+        val bh = 8.dp.toPx()
+        drawRoundRect(c.band, Offset(x(low), y - bh / 2), Size(x(high) - x(low), bh), CornerRadius(bh / 2))
+        drawCircle(if (off) c.acc else c.ink, 8.dp.toPx(), Offset(x(v), y))
+    }
+}
+
+/** The verdict: head, the one lever drawn from → to, one line of why, and Gemini's other idea when it has one. */
+@Composable
+private fun Step(shot: ShotEntity, taste: Taste, a: CoachAdvice, bean: BeanEntity?, gem: GemState?, useGemini: Boolean, onUse: (Boolean) -> Unit) {
+    val c = LocalLuxe.current
+    val done = (gem as? GemState.Done)?.reading
+    val differs = done?.agrees == false && done.change != null
+    val strength = Strength.ofDots(shot.strengthDots)
+    val temp = shot.brewTemp?.let { BrewTemp.of(it) }
+    val head = if (differs && useGemini) changeHead(done!!.change!!, shot) else stepHead(shot, a)
+    H(head, 28.sp, maxLines = 2, minSize = 20.sp)
+    val change = if (differs && useGemini) done!!.change else ruleChange(a)
+    when {
+        change != null -> FromTo(fromValue(change, shot), toValue(change), leverWord(change.lever))
+        a.step == CoachStep.PUCK_PREP || a.step == CoachStep.REPEAT -> {
+            val items = if (a.step == CoachStep.PUCK_PREP) listOf(R.string.coach_prep_1, R.string.coach_prep_2, R.string.coach_prep_3)
+            else listOf(R.string.coach_repeat_1, R.string.coach_repeat_2, R.string.coach_repeat_3)
+            Box(Modifier.fillMaxWidth().height(80.dp)) {
+                Options(items.mapIndexed { i, s -> (i + 1).toString() to stringResource(s) }, current = -1, target = -1, all = true)
+            }
+        }
+        else -> {}
+    }
+    // Gemini differs: its idea in one line, and a way to take it (or go back to the coach's).
+    if (differs) {
+        val g = done!!.change!!
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Txt(
+                if (useGemini) stringResource(R.string.gem_chosen) else stringResource(R.string.gem_would, leverWord(g.lever), fromValue(g, shot), toValue(g)),
+                Modifier.weight(1f), size = 14.sp, color = c.acc, maxLines = 2, lineHeight = 19.sp, minSize = 12.sp,
+            )
+            LinkAction(stringResource(if (useGemini) R.string.gem_use_coach else R.string.gem_use), arrow = false) { onUse(!useGemini) }
+        }
+    }
+    // One line of why: Gemini's own sentence when it agrees (it reads this coffee), else the coach's short reason.
+    val gemLine = done?.reading?.takeIf { done.agrees != false }
+    when {
+        gemLine != null -> Txt(stringResource(R.string.gem_says, gemLine), size = 16.sp, lineHeight = 22.sp, color = c.soft)
+        gem is GemState.Reading -> Txt(shortWhy(shot, taste, a, bean, strength, temp), size = 16.sp, lineHeight = 22.sp, color = c.soft)
+        else -> Txt(shortWhy(shot, taste, a, bean, strength, temp), size = 16.sp, lineHeight = 22.sp, color = c.soft)
+    }
+}
+
+@Composable
+private fun stepHead(shot: ShotEntity, a: CoachAdvice): String {
+    val way = { to: Int -> if (to > shot.grindUsed) R.string.coach_way_coarser else R.string.coach_way_finer }
+    return when (a.step) {
+        CoachStep.PUCK_PREP -> stringResource(R.string.coach_prep_head)
+        CoachStep.REPEAT -> stringResource(R.string.coach_repeat_head)
+        CoachStep.MATCH_GRIND, CoachStep.GRIND_NUDGE -> stringResource(R.string.coach_head_grind, a.grindTo ?: 0, stringResource(way(a.grindTo ?: 0)))
+        CoachStep.CONFLICT -> stringResource(R.string.coach_conflict_head)
+        CoachStep.STRENGTH -> stringResource(R.string.coach_head_strength, a.strengthTo?.glyph ?: "")
+        CoachStep.TEMP -> stringResource(R.string.coach_head_temp, a.tempTo?.label ?: "")
+        CoachStep.DONE_ALL -> stringResource(R.string.coach_done_head)
+        CoachStep.KEEP -> stringResource(R.string.coach_keep_head)
+    }
+}
+
+/** The coach's reason alone, without restating the numbers the left side already shows. */
+@Composable
+private fun shortWhy(shot: ShotEntity, taste: Taste, a: CoachAdvice, bean: BeanEntity?, strength: Strength?, temp: BrewTemp?): String {
+    val locale = LocalAppLocale.current
+    return when (a.step) {
+        CoachStep.KEEP -> if (bean != null) stringResource(R.string.coach_keep_body, shotDrinkName(shot), bean.name, shot.grindUsed, strength?.glyph ?: "—", temp?.label ?: "—")
+            else stringResource(R.string.coach_keep_body_nobean, shotDrinkName(shot), shot.grindUsed, strength?.glyph ?: "—", temp?.label ?: "—")
+        CoachStep.CONFLICT -> stringResource(R.string.coach_conflict_body, a.grindTo ?: 0, stringResource(if ((a.grindTo ?: 0) > shot.grindUsed) R.string.coach_way_coarser else R.string.coach_way_finer), tasteLabel(taste).lowercase(locale))
+        CoachStep.DONE_ALL -> stringResource(R.string.coach_done_body)
+        CoachStep.REPEAT -> stringResource(R.string.coach_repeat_short)
+        CoachStep.PUCK_PREP -> stringResource(if (a.puck == PuckIssue.UNEVEN) R.string.coach_prep_why_uneven else R.string.coach_prep_why_channeling)
+        else -> when (a.reason) {
+            Reason.MACHINE_AGREES -> stringResource(R.string.coach_why_machine, a.grindTo ?: 0)
+            Reason.TIME_AND_TASTE -> stringResource(R.string.coach_why_time_taste)
+            Reason.PUCK_AND_TASTE -> stringResource(R.string.coach_why_puck_taste)
+            Reason.BITTER_SHORTER -> stringResource(R.string.coach_why_bitter_shorter)
+            Reason.SOUR_LONGER -> stringResource(R.string.coach_why_sour_longer)
+            Reason.SOUR_TOO_MUCH -> stringResource(R.string.coach_why_sour_too_much)
+            Reason.OTHER_SIDE_TRIED -> stringResource(
+                R.string.coach_why_tried, a.triedGrind ?: 0,
+                tasteLabel(if (taste == Taste.SOUR) Taste.BITTER else Taste.SOUR).lowercase(locale), shot.grindUsed,
+            )
+            Reason.TEMP_FOR_TASTE -> stringResource(if (taste == Taste.SOUR) R.string.coach_why_temp_up else R.string.coach_why_temp_down)
+            Reason.NONE -> stringResource(R.string.coach_why_levers_done)
+        }
+    }
+}
+
+/** The one lever: what it reads now, dimmed, → what to set, ringed. */
+@Composable
+private fun FromTo(from: String, to: String, word: String) {
+    val c = LocalLuxe.current
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        H(from, 30.sp, color = c.mute, tabular = true, maxLines = 1)
+        LuxeIcon(Icons.Arrow, 24.dp, c.acc)
+        MetalRing(64.dp) { H(to, 22.sp, color = c.ink, tabular = true, maxLines = 1, minSize = 14.sp) }
+        Txt(word, size = 15.sp, color = c.soft, maxLines = 1)
+    }
+}
+
+/** Everything else: the four tiles, the puck, the coach's full reading and notes, Gemini's whole reading, delete. */
+@Composable
+private fun Details(
+    vm: LuxeViewModel, shot: ShotEntity, label: String, r: Reading, taste: Taste?, a: CoachAdvice?, bean: BeanEntity?,
+    gem: GemState?, beanInfo: BeanInfo?, puck: PuckEntity?, onRetry: () -> Unit, onBack: () -> Unit, onGone: () -> Unit,
+    onPuck: (() -> Unit)?,
+) {
+    val c = LocalLuxe.current
+    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.width(340.dp).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                BackButton(onBack)
+                Txt(label, Modifier.weight(1f), size = 14.sp, weight = FontWeight.SemiBold, color = c.soft, maxLines = 2, lineHeight = 18.sp)
+            }
+            Summary(shot, r, 1f, calm = taste == Taste.BALANCED) { dots -> vm.setShotStrength(shot.id, dots) }
+            PuckTile(puck, puck != null && puck.id in vm.analysing, Modifier, { vm.reanalyse(it) }, onPuck)
+            DeleteLink(onDelete = { vm.deleteShot(shot); onGone() })
+        }
+        val scroll = rememberScrollState()
+        Column(
+            Modifier.weight(1f).fillMaxHeight().glass(24.dp)
+                .then(if (scroll.canScrollForward) Modifier.fadeBottom(.85f) else Modifier)
+                .verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (taste != null && a != null) {
+                Lab(stringResource(if (a.source == Source.COMMUNITY) R.string.coach_src_community else R.string.coach_src_manual), color = if (a.source == Source.COMMUNITY) c.acc else c.mute, maxLines = 2)
+                Txt(readingSentence(taste, r, a.puck), size = 16.sp, lineHeight = 22.sp, color = c.soft)
+                notes(shot, taste, a, bean).forEach { NoteCard(it, inline = true) }
+                Txt(nextText(taste, a), size = 14.sp, lineHeight = 19.sp, color = c.mute)
+            }
+            if (gem != null) {
+                Gap(h = 4.dp)
+                Lab(stringResource(R.string.gem_section), color = c.mute)
+                GeminiPart(gem, beanInfo, bean?.name, onRetry = onRetry)
+            }
+        }
+    }
+}
+
+@Composable
+private fun notes(shot: ShotEntity, taste: Taste, a: CoachAdvice, bean: BeanEntity?): List<String> = a.notes.map { n ->
+    when (n) {
+        CoachNote.DOSE_OFF -> stringResource(R.string.coach_note_dose, num(shot.doseG ?: 0.0), num(MachineFacts.drink(shot.drinkId)?.doseG ?: 0.0))
+        CoachNote.PUCK_CHANNELING -> stringResource(R.string.coach_note_puck_channeling)
+        CoachNote.PUCK_UNEVEN -> stringResource(R.string.coach_note_puck_uneven)
+        CoachNote.PUCK_WET -> stringResource(R.string.coach_note_puck_wet)
+        CoachNote.PUCK_WET_SOUR -> stringResource(R.string.coach_note_puck_wet_sour)
+        CoachNote.MIXED -> stringResource(if (taste == Taste.SOUR) R.string.coach_note_mixed_sour else R.string.coach_note_mixed_bitter)
+        CoachNote.OVER_YIELD -> stringResource(R.string.coach_note_over, num(a.reading.usualG ?: 0.0))
+        CoachNote.UNDER_YIELD -> a.reading.usualG?.let { stringResource(R.string.coach_note_under_usual, num(it)) }
+            ?: stringResource(R.string.coach_note_under)
+        CoachNote.STALE -> stringResource(R.string.coach_note_stale, bean?.let { beanDay(it) } ?: 0, BrewPrefs.BEAN_OK_DAYS, MachineFacts.BEAN_FRESH_DAYS)
+        CoachNote.SETTLING -> stringResource(R.string.coach_settling, (a.settlingDone ?: 0), BrewPrefs.SETTLING_SHOTS)
+        CoachNote.TIME_ESTIMATED -> stringResource(R.string.coach_note_estimated)
+    }
+}
+
+@Composable
+private fun nextText(taste: Taste, a: CoachAdvice): String {
+    val w = tasteLabel(taste).lowercase(LocalAppLocale.current)
+    return when (a.step) {
+        CoachStep.PUCK_PREP -> stringResource(R.string.coach_prep_next, w)
+        CoachStep.REPEAT -> stringResource(R.string.coach_repeat_next, w)
+        CoachStep.MATCH_GRIND, CoachStep.GRIND_NUDGE -> stringResource(R.string.coach_next_strength, w)
+        CoachStep.CONFLICT -> stringResource(R.string.coach_conflict_next, w)
+        CoachStep.STRENGTH -> LocalMachineProfile.current.codes(stringResource(R.string.coach_next_temp, w))
+        CoachStep.TEMP -> stringResource(R.string.coach_next_grind, w)
+        CoachStep.DONE_ALL -> stringResource(R.string.coach_done_next)
+        CoachStep.KEEP -> stringResource(R.string.coach_keep_next)
     }
 }
 
@@ -272,7 +554,7 @@ private fun nextSettings(a: CoachAdvice, shot: ShotEntity): List<Pair<String, St
     val scope = shot.beanId?.toString() ?: "none"
     return when (a.step) {
         CoachStep.MATCH_GRIND, CoachStep.GRIND_NUDGE, CoachStep.CONFLICT ->
-            listOfNotNull(a.grindTo?.let { BrewPrefs.mineKey(scope, shot.drinkId) to it.toString() })
+            listOfNotNull(a.grindTo?.let { BrewPrefs.mineKey(scope, shot.drinkId, shot.scale) to it.toString() })
         CoachStep.STRENGTH -> listOfNotNull(a.strengthTo?.let { "strength.${shot.drinkId}" to it.dots.toString() })
         CoachStep.TEMP -> listOfNotNull(a.tempTo?.let { BrewPrefs.tempKey(scope) to it.name })
         else -> emptyList()
@@ -422,18 +704,21 @@ private fun tasteFeel(t: Taste) = when (t) {
 
 /** Time on the 25–30 s window, yield, grind, intensity and temperature: four tiles. */
 @Composable
-private fun Summary(shot: ShotEntity, r: Reading, t: Float) {
+private fun Summary(shot: ShotEntity, r: Reading, t: Float, calm: Boolean, setStrength: (Int) -> Unit) {
     val strength = Strength.ofDots(shot.strengthDots)
     val temp = shot.brewTemp?.let { BrewTemp.of(it) }
+    // The taste is the verdict: on a balanced shot nothing is drawn as "off", whatever time and yield say.
     Row(Modifier.rise(t, 2), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         val m = r.mainS
+        val timeOff = !calm && r.time != null && r.time != Level.OK
         Tile(
             stringResource(if (m != null) R.string.coach_tile_time else R.string.coach_tile_total),
             (if (m != null && r.timeEstimated) "~" else "") + s1(m ?: shot.seconds) + " s",
-            Modifier.weight(1f), off = r.time != null && r.time != Level.OK,
-        ) { if (m != null) WindowBar(m, r.time != Level.OK) }
-        val yOff = r.yield != null && r.yield != Level.OK
+            Modifier.weight(1f), off = timeOff,
+        ) { if (m != null) WindowBar(m, timeOff, r.timeLow, r.timeHigh) }
+        val yOff = !calm && r.yield != null && r.yield != Level.OK
         val pct = r.yieldPct?.takeIf { yOff }?.let { p -> " · " + (if (p > 0) "+" else "−") + kotlin.math.abs(p * 100).roundToInt() + " %" } ?: ""
+        val ratio = r.ratio
         Tile(
             stringResource(R.string.coach_tile_yield), r.yieldG?.let { stringResource(R.string.value_g, num(it)) } ?: "—",
             Modifier.weight(1f), off = yOff,
@@ -441,8 +726,10 @@ private fun Summary(shot: ShotEntity, r: Reading, t: Float) {
             Sub(
                 when {
                     r.yieldG == null -> stringResource(R.string.coach_tile_not_weighed)
+                    // With a weighed dose the ratio says more than any preset.
+                    r.doseG != null && ratio != null -> stringResource(R.string.coach_tile_ratio_dose, num(r.doseG), s1(ratio))
                     r.usualG != null -> stringResource(R.string.coach_tile_usual, num(r.usualG)) + pct
-                    r.targetMl != null -> stringResource(R.string.coach_tile_preset, num(r.targetMl)) + pct
+                    ratio != null -> stringResource(R.string.coach_tile_ratio, s1(ratio))
                     else -> ""
                 },
             )
@@ -452,10 +739,12 @@ private fun Summary(shot: ShotEntity, r: Reading, t: Float) {
         Tile(stringResource(R.string.coach_tile_grind), shot.grindUsed.toString(), Modifier.weight(1f)) {
             Sub(shot.grindRec?.let { stringResource(R.string.coach_tile_rec, it) } ?: "")
         }
+        // The app logs its own intensity, not the machine's: a tap corrects it (cycles • → •• → •••).
+        val fix = stringResource(R.string.coach_strength_fix)
         Tile(
             stringResource(R.string.coach_tile_strength),
             listOfNotNull(strength?.glyph, temp?.label).joinToString(" · ").ifEmpty { "—" },
-            Modifier.weight(1f),
+            Modifier.weight(1f).semantics { contentDescription = fix }.press { setStrength(shot.strengthDots % 3 + 1) },
         ) { Sub(strength?.let { stringResource(strengthRatio(it)) } ?: "") }
     }
 }
@@ -473,19 +762,19 @@ private fun Tile(label: String, value: String, modifier: Modifier, off: Boolean 
 @Composable
 private fun Sub(text: String) = Txt(text, size = 14.sp, color = LocalLuxe.current.mute, maxLines = 1)
 
-/** 15–40 s, the community 25–30 s window as a band, this shot's main run as a mark. */
+/** 10–40 s, the band the time is judged against (the owner's balanced shots, else 25–30 s), this shot's main run as a mark. */
 @Composable
-private fun WindowBar(s: Double, off: Boolean) {
+private fun WindowBar(s: Double, off: Boolean, low: Double, high: Double) {
     val c = LocalLuxe.current
     Canvas(Modifier.fillMaxWidth().height(14.dp)) {
-        val lo = 15f
-        val span = 25f
+        val lo = 10f
+        val span = 30f
         fun x(v: Float) = ((v - lo) / span).coerceIn(0f, 1f) * size.width
         val y = size.height / 2
         val h = 4.dp.toPx()
         drawRoundRect(c.track, Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h / 2))
-        val a = x(CommunityAdvice.SHOT_MIN_S.toFloat())
-        drawRoundRect(c.band, Offset(a, y - h / 2), Size(x(CommunityAdvice.SHOT_MAX_S.toFloat()) - a, h), CornerRadius(h / 2))
+        val a = x(low.toFloat())
+        drawRoundRect(c.band, Offset(a, y - h / 2), Size(x(high.toFloat()) - a, h), CornerRadius(h / 2))
         val mw = 3.dp.toPx()
         drawRoundRect(if (off) c.acc else c.ink, Offset(x(s.toFloat()) - mw / 2, 0f), Size(mw, size.height), CornerRadius(mw / 2))
     }
@@ -493,10 +782,11 @@ private fun WindowBar(s: Double, off: Boolean) {
 
 /**
  * The after-brew puck: photo, Gemini's class, its first warning (e.g. "troppo fine"), and "Rianalizza"
- * when the photo has no class yet (an older photo, or a Gemini call that failed).
+ * when the photo has no class yet (an older photo, or a Gemini call that failed). With no photo, [onAdd] offers
+ * "Take photo": the puck screen for this shot (issue #25: the after photo was missed and the timer left behind).
  */
 @Composable
-private fun PuckTile(p: PuckEntity?, analysing: Boolean, modifier: Modifier, reanalyse: (PuckEntity) -> Unit) {
+private fun PuckTile(p: PuckEntity?, analysing: Boolean, modifier: Modifier, reanalyse: (PuckEntity) -> Unit, onAdd: (() -> Unit)? = null) {
     val c = LocalLuxe.current
     val issue = PuckIssue.of(p?.issue)
     val off = issue?.badPrep == true || issue == PuckIssue.WET
@@ -520,7 +810,9 @@ private fun PuckTile(p: PuckEntity?, analysing: Boolean, modifier: Modifier, rea
     val canRetry = !analysing && p != null && p.issue == null && p.verdict != null && remember(p.path) { p.file(filesDir).exists() }
     val shape = RoundedCornerShape(18.dp)
     Row(
-        modifier.fillMaxWidth().glass(shape).then(if (off) Modifier.border(1.dp, c.fill, shape) else Modifier).padding(horizontal = 12.dp, vertical = 8.dp),
+        modifier.fillMaxWidth().glass(shape).then(if (off) Modifier.border(1.dp, c.fill, shape) else Modifier)
+            .then(if (p == null && onAdd != null) Modifier.press(onClick = onAdd) else Modifier)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(Modifier.size(46.dp).steel(), contentAlignment = Alignment.Center) {
@@ -536,6 +828,12 @@ private fun PuckTile(p: PuckEntity?, analysing: Boolean, modifier: Modifier, rea
         if (canRetry) {
             Txt(
                 stringResource(R.string.coach_puck_retry), Modifier.press { reanalyse(p!!) }.padding(vertical = 6.dp),
+                size = 14.sp, weight = FontWeight.Bold, color = c.acc, maxLines = 1,
+            )
+        }
+        if (p == null && onAdd != null) {
+            Txt(
+                stringResource(R.string.coach_puck_add), Modifier.press(onClick = onAdd).padding(vertical = 6.dp),
                 size = 14.sp, weight = FontWeight.Bold, color = c.acc, maxLines = 1,
             )
         }
@@ -573,13 +871,26 @@ private fun DeleteLink(onDelete: () -> Unit) {
 private fun readingSentence(taste: Taste, r: Reading, puck: PuckIssue?): String {
     val parts = mutableListOf<String>()
     r.mainS?.let { m ->
-        val where = stringResource(
-            when (r.time) {
-                Level.LOW -> R.string.coach_time_low
-                Level.HIGH -> R.string.coach_time_high
-                else -> R.string.coach_time_ok
-            },
-        )
+        val band = r.timeBand
+        val ref = r.bandKind == BandKind.REFERENCE_FLOW
+        val where = if (band != null) {
+            stringResource(
+                when (r.time) {
+                    Level.LOW -> if (ref) R.string.coach_time_low_ref else R.string.coach_time_low_mine
+                    Level.HIGH -> if (ref) R.string.coach_time_high_ref else R.string.coach_time_high_mine
+                    else -> if (ref) R.string.coach_time_ok_ref else R.string.coach_time_ok_mine
+                },
+                s1(band.start), s1(band.endInclusive),
+            ) + (r.flowGs?.let { " · " + stringResource(R.string.coach_flow, s1(it)) } ?: "")
+        } else {
+            stringResource(
+                when (r.time) {
+                    Level.LOW -> R.string.coach_time_low
+                    Level.HIGH -> R.string.coach_time_high
+                    else -> R.string.coach_time_ok
+                },
+            )
+        }
         parts += stringResource(if (r.timeEstimated) R.string.coach_time_est else R.string.coach_time, s1(m), where)
     }
     r.yieldG?.let { y ->
@@ -601,122 +912,6 @@ private fun readingSentence(taste: Taste, r: Reading, puck: PuckIssue?): String 
     return if (parts.isEmpty()) "$head." else head + ": " + parts.joinToString(", ") + "."
 }
 
-@Composable
-private fun Advice(
-    shot: ShotEntity, taste: Taste, a: CoachAdvice, bean: BeanEntity?,
-    gem: GemState?, useGemini: Boolean, onUse: (Boolean) -> Unit, beanInfo: BeanInfo?, onRetry: () -> Unit,
-) {
-    val c = LocalLuxe.current
-    val locale = LocalAppLocale.current
-    val tasteWord = tasteLabel(taste).lowercase(locale)
-    val strength = Strength.ofDots(shot.strengthDots)
-    val temp = shot.brewTemp?.let { BrewTemp.of(it) }
-    val coarser = stringResource(R.string.coach_way_coarser)
-    val finer = stringResource(R.string.coach_way_finer)
-    val way = { to: Int -> if (to > shot.grindUsed) coarser else finer }
-
-    val head = when (a.step) {
-        CoachStep.PUCK_PREP -> stringResource(R.string.coach_prep_head)
-        CoachStep.MATCH_GRIND, CoachStep.GRIND_NUDGE -> stringResource(R.string.coach_head_grind, a.grindTo ?: 0, way(a.grindTo ?: 0))
-        CoachStep.CONFLICT -> stringResource(R.string.coach_conflict_head)
-        CoachStep.STRENGTH -> stringResource(R.string.coach_head_strength, a.strengthTo?.glyph ?: "")
-        CoachStep.TEMP -> stringResource(R.string.coach_head_temp, a.tempTo?.label ?: "")
-        CoachStep.DONE_ALL -> stringResource(R.string.coach_done_head)
-        CoachStep.KEEP -> stringResource(R.string.coach_keep_head)
-    }
-    val why = when (a.step) {
-        CoachStep.KEEP -> if (bean != null) stringResource(R.string.coach_keep_body, shotDrinkName(shot), bean.name, shot.grindUsed, strength?.glyph ?: "—", temp?.label ?: "—")
-            else stringResource(R.string.coach_keep_body_nobean, shotDrinkName(shot), shot.grindUsed, strength?.glyph ?: "—", temp?.label ?: "—")
-        CoachStep.CONFLICT -> stringResource(R.string.coach_conflict_body, a.grindTo ?: 0, way(a.grindTo ?: 0), tasteWord)
-        CoachStep.DONE_ALL -> stringResource(R.string.coach_done_body)
-        CoachStep.PUCK_PREP -> readingSentence(taste, a.reading, a.puck) + " " +
-            stringResource(if (a.puck == PuckIssue.UNEVEN) R.string.coach_prep_why_uneven else R.string.coach_prep_why_channeling)
-        else -> readingSentence(taste, a.reading, a.puck) + " " + when (a.reason) {
-            Reason.MACHINE_AGREES -> stringResource(R.string.coach_why_machine, a.grindTo ?: 0)
-            Reason.TIME_AND_TASTE -> stringResource(R.string.coach_why_time_taste)
-            Reason.PUCK_AND_TASTE -> stringResource(R.string.coach_why_puck_taste)
-            Reason.BITTER_SHORTER -> stringResource(R.string.coach_why_bitter_shorter)
-            Reason.SOUR_LONGER -> stringResource(R.string.coach_why_sour_longer)
-            Reason.SOUR_TOO_MUCH -> stringResource(R.string.coach_why_sour_too_much)
-            Reason.OTHER_SIDE_TRIED -> stringResource(
-                R.string.coach_why_tried, a.triedGrind ?: 0,
-                tasteLabel(if (taste == Taste.SOUR) Taste.BITTER else Taste.SOUR).lowercase(locale), shot.grindUsed,
-            )
-            Reason.TEMP_FOR_TASTE -> stringResource(if (taste == Taste.SOUR) R.string.coach_why_temp_up else R.string.coach_why_temp_down)
-            Reason.NONE -> stringResource(R.string.coach_why_levers_done)
-        }
-    }
-    val next = when (a.step) {
-        CoachStep.PUCK_PREP -> stringResource(R.string.coach_prep_next, tasteWord)
-        CoachStep.MATCH_GRIND, CoachStep.GRIND_NUDGE -> stringResource(R.string.coach_next_strength, tasteWord)
-        CoachStep.CONFLICT -> stringResource(R.string.coach_conflict_next, tasteWord)
-        CoachStep.STRENGTH -> stringResource(R.string.coach_next_temp, tasteWord)
-        CoachStep.TEMP -> stringResource(R.string.coach_next_grind, tasteWord)
-        CoachStep.DONE_ALL -> stringResource(R.string.coach_done_next)
-        CoachStep.KEEP -> stringResource(R.string.coach_keep_next)
-    }
-    val notes = a.notes.take(2).map { n ->
-        when (n) {
-            CoachNote.PUCK_CHANNELING -> stringResource(R.string.coach_note_puck_channeling)
-            CoachNote.PUCK_UNEVEN -> stringResource(R.string.coach_note_puck_uneven)
-            CoachNote.PUCK_WET -> stringResource(R.string.coach_note_puck_wet)
-            CoachNote.PUCK_WET_SOUR -> stringResource(R.string.coach_note_puck_wet_sour)
-            CoachNote.MIXED -> stringResource(if (taste == Taste.SOUR) R.string.coach_note_mixed_sour else R.string.coach_note_mixed_bitter)
-            CoachNote.OVER_YIELD -> stringResource(R.string.coach_note_over, num(a.reading.usualG ?: 0.0))
-            CoachNote.UNDER_YIELD -> a.reading.usualG?.let { stringResource(R.string.coach_note_under_usual, num(it)) }
-                ?: stringResource(R.string.coach_note_under)
-            CoachNote.STALE -> stringResource(R.string.coach_note_stale, bean?.let { beanDay(it) } ?: 0, BrewPrefs.BEAN_OK_DAYS, MachineFacts.BEAN_FRESH_DAYS)
-            CoachNote.SETTLING -> stringResource(R.string.coach_settling, (a.settlingDone ?: 0), BrewPrefs.SETTLING_SHOTS)
-            CoachNote.TIME_ESTIMATED -> stringResource(R.string.coach_note_estimated)
-        }
-    }
-
-    val done = (gem as? GemState.Done)?.reading
-    val differs = done?.agrees == false && done.change != null
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        H(if (differs && useGemini) changeHead(done!!.change!!, shot) else head, 28.sp)
-        // The lever, drawn: what to set on the machine. When Gemini proposes another, both, to choose from.
-        Box(Modifier.fillMaxWidth().height(96.dp), contentAlignment = Alignment.Center) {
-            if (differs) TwoWays(shot, ruleChange(a), head, done!!.change!!, useGemini, onUse)
-            else when (a.step) {
-                // Leave the settings as they are: three things to do with the puck, in order.
-                CoachStep.PUCK_PREP -> Options(
-                    listOf(
-                        "1" to stringResource(R.string.coach_prep_1),
-                        "2" to stringResource(R.string.coach_prep_2),
-                        "3" to stringResource(R.string.coach_prep_3),
-                    ),
-                    current = -1, target = -1, all = true,
-                )
-                CoachStep.MATCH_GRIND, CoachStep.GRIND_NUDGE, CoachStep.CONFLICT -> a.grindTo?.let { GrindMove(shot.grindUsed, it, compact = true) }
-                CoachStep.STRENGTH -> Options(
-                    Strength.entries.map { it.glyph to stringResource(strengthRatio(it)) },
-                    current = Strength.entries.indexOf(strength), target = Strength.entries.indexOf(a.strengthTo),
-                )
-                CoachStep.TEMP -> Options(
-                    BrewTemp.entries.map { it.label to stringResource(tempWord(it)) },
-                    current = BrewTemp.entries.indexOf(temp), target = BrewTemp.entries.indexOf(a.tempTo),
-                )
-                CoachStep.KEEP -> Options(
-                    listOf(
-                        shot.grindUsed.toString() to stringResource(R.string.coach_opt_grind),
-                        (strength?.glyph ?: "—") to stringResource(R.string.coach_opt_strength),
-                        (temp?.label ?: "—") to stringResource(R.string.coach_opt_temp),
-                    ),
-                    current = -1, target = -1, all = true,
-                )
-                CoachStep.DONE_ALL -> {}
-            }
-        }
-        // Gemini right under the lever, so it shows without scrolling; its sentence stands in for the coach's when it
-        // agrees, or when its own step is the one chosen.
-        GeminiPart(gem, beanInfo, bean?.name, onRetry = onRetry)
-        if (done == null || (done.agrees == false && !useGemini)) Txt(why, size = 16.sp, lineHeight = 22.sp, color = c.soft)
-        notes.forEach { NoteCard(it, inline = true) }
-        Txt(next, size = 14.sp, lineHeight = 19.sp, color = c.mute)
-    }
-}
-
 private fun strengthRatio(s: Strength) = when (s) {
     Strength.ONE -> R.string.coach_ratio_1
     Strength.TWO -> R.string.coach_ratio_2
@@ -727,19 +922,6 @@ private fun tempWord(t: BrewTemp) = when (t) {
     BrewTemp.LO -> R.string.coach_temp_lo
     BrewTemp.M -> R.string.coach_temp_m
     BrewTemp.HI -> R.string.coach_temp_hi
-}
-
-/** Grind used → grind recommended, large. */
-@Composable
-private fun GrindMove(from: Int, to: Int, compact: Boolean = false) {
-    val c = LocalLuxe.current
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (compact) 16.dp else 22.dp)) {
-        H(from.toString(), if (compact) 30.sp else 48.sp, color = c.mute, tabular = true)
-        LuxeIcon(Icons.Arrow, if (compact) 24.dp else 30.dp, c.acc)
-        MetalRing(if (compact) 60.dp else 104.dp) {
-            H(to.toString(), if (compact) 22.sp else 34.sp, color = c.ink, tabular = true)
-        }
-    }
 }
 
 /** The machine's options for one lever: the current one ringed ("adesso"), the one to set filled. [all] shows every tile as set. */

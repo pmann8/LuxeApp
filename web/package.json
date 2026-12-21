@@ -1,0 +1,33 @@
+{
+  "name": "luxe-web",
+  "version": "1.0.0",
+  "description": "Luxe web app (PWA) for the Ninja Luxe Caf\u00e9",
+  "scripts": {
+    "strings": "node scripts/strings.mjs",
+    "dev": "npm run strings && vite",
+    "build": "npm run strings && tsc && vite build",
+    "preview": "vite preview",
+    "shots": "node scripts/shots.mjs",
+    "companion": "npm run strings && tsc && vite build -c vite.companion.config.ts",
+    "companion-shots": "node scripts/companion-shots.mjs",
+    "test": "npm run strings && vitest run",
+    "check:ear": "node scripts/ear-check.mjs",
+    "check:puck": "node scripts/puck-check.mjs",
+    "check:inventory": "node scripts/inventory-check.mjs",
+    "check:guide": "node scripts/guide-check.mjs",
+    "check:gemini": "node scripts/gemini-check.mjs",
+    "check:steps-ear": "node scripts/steps-ear-check.mjs"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@preact/preset-vite": "^2.10.6",
+    "typescript": "^7.0.2",
+    "vite": "^6.4.6",
+    "vitest": "^3.2.7"
+  },
+  "dependencies": {
+    "preact": "^11.3.0"
+  },
+  "private": true,
+  "type": "module"
+}

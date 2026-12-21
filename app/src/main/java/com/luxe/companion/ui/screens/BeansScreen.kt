@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -62,7 +63,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luxe.companion.LuxeViewModel
 import com.luxe.companion.R
+import com.luxe.companion.data.BeanMeta
 import com.luxe.companion.data.BrewPrefs
+import com.luxe.companion.data.RoastLevel
 import com.luxe.companion.data.db.BeanEntity
 import com.luxe.companion.data.machine.Basket
 import com.luxe.companion.data.machine.BrewTemp
@@ -177,7 +180,10 @@ private fun Overview(
                         row.forEach { b ->
                             val cell = Modifier.weight(1f).fillMaxHeight()
                             if (b == null) AddItem(cell) { onEdit(BeanEdit.New) }
-                            else BeanItem(b, cell) { onEdit(if (b.active) BeanEdit.Edit(b) else BeanEdit.Switch(b)) }
+                            else {
+                                val meta = BeanMeta.of(settings, b.id)
+                                BeanItem(b, meta, vm.beanPhoto(meta.photo), cell) { onEdit(if (b.active) BeanEdit.Edit(b) else BeanEdit.Switch(b)) }
+                            }
                         }
                         repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                     }
@@ -208,14 +214,29 @@ private fun CurrentBean(vm: LuxeViewModel, active: BeanEntity?, settings: Map<St
             Cta(stringResource(R.string.beans_add_short), Modifier.fillMaxWidth()) { onEdit(BeanEdit.New) }
             return@Column
         }
-        H(active.name, 24.sp, maxLines = 2, modifier = Modifier.padding(end = 4.dp), minSize = 18.sp)
-        Gap(h = 12.dp)
+        val meta = BeanMeta.of(settings, active.id)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            BagThumb(vm.beanPhoto(meta.photo), meta.roastLevel, 44.dp, 54.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                H(active.name, 22.sp, maxLines = 2, modifier = Modifier.padding(end = 4.dp), minSize = 16.sp)
+                MetaLine(meta, 14.sp)
+            }
+        }
+        meta.notes?.let { Txt(it, Modifier.padding(top = 6.dp), size = 14.sp, color = c.soft, maxLines = 1) }
+        Gap(h = 10.dp)
         FreshRow(active)
         Spacer(Modifier.weight(1f))
         val scope = BrewPrefs.scope(active)
-        Lab(stringResource(R.string.beans_temp), Modifier.padding(bottom = 8.dp))
+        val profile = LocalMachineProfile.current
+        Lab(profile.codes(stringResource(R.string.beans_temp)), Modifier.padding(bottom = 8.dp))
         TempPills(BrewPrefs.temp(settings, scope)) { vm.put(BrewPrefs.tempKey(scope), it.name) }
-        Txt(stringResource(R.string.beans_temp_hint), Modifier.padding(top = 8.dp), size = 14.sp, color = c.mute, lineHeight = 19.sp)
+        Txt(
+            stringResource(if (profile.hasTempButton) R.string.brew_temp_how_button else R.string.beans_temp_hint),
+            Modifier.padding(top = 8.dp),
+            size = 14.sp,
+            color = c.mute,
+            lineHeight = 19.sp,
+        )
     }
 }
 
@@ -283,13 +304,13 @@ private fun GrindGrid(active: BeanEntity?, settings: Map<String, String>, settle
     val scope = BrewPrefs.scope(active)
     val families = buildList {
         add(R.string.beans_fam_espresso to DrinkKind.ESPRESSO)
-        add(R.string.beans_fam_americano to DrinkKind.AMERICANO)
+        if (profile.hasAmericano) add(R.string.beans_fam_americano to DrinkKind.AMERICANO)
         if (profile.hasColdPressed) add(R.string.beans_fam_cold to DrinkKind.COLD_PRESSED)
     }
     val baskets = buildList {
         if (profile.hasSingleBasket) add(Basket.SINGLE to R.string.beans_col_single)
         add(Basket.DOUBLE to R.string.beans_col_double)
-        add(Basket.LUXE to R.string.beans_col_quad)
+        if (profile.hasQuadBasket) add(Basket.LUXE to R.string.beans_col_quad)
     }
     Column(
         modifier
@@ -325,8 +346,8 @@ private fun GrindGrid(active: BeanEntity?, settings: Map<String, String>, settle
                                 }
                                 if (d == null) Spacer(Modifier.weight(1f))
                                 else GrindCell(
-                                    mine = BrewPrefs.mine(settings, scope, d.id),
-                                    rec = BrewPrefs.rec(settings, scope, d.id),
+                                    mine = BrewPrefs.mine(settings, scope, d.id, profile.grindMax),
+                                    rec = BrewPrefs.rec(settings, scope, d.id, profile.grindMax),
                                     modifier = Modifier.weight(1f),
                                 ) { onDrink(d) }
                             }
@@ -367,7 +388,7 @@ private fun GrindCell(mine: Int?, rec: Int?, modifier: Modifier, onClick: () -> 
 }
 
 @Composable
-private fun BeanItem(b: BeanEntity, modifier: Modifier, onClick: () -> Unit) {
+private fun BeanItem(b: BeanEntity, meta: BeanMeta, photo: Any?, modifier: Modifier, onClick: () -> Unit) {
     val c = LocalLuxe.current
     val shape = RoundedCornerShape(18.dp)
     val day = beanDay(b)
@@ -377,17 +398,14 @@ private fun BeanItem(b: BeanEntity, modifier: Modifier, onClick: () -> Unit) {
             .clip(shape)
             .background(if (b.active) c.hover else c.chip)
             .border(1.dp, if (b.active) c.acc.copy(alpha = .6f) else c.line, shape)
-            .padding(start = 12.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(start = 10.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FreshRing(
-            if (day == null) 0f else day.toFloat() / BrewPrefs.BEAN_OK_DAYS,
-            size = 30.dp,
-            stale = day != null && day > BrewPrefs.BEAN_OK_DAYS,
-        )
+        BagThumb(photo, meta.roastLevel, 34.dp, 42.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Txt(b.name, size = 15.sp, weight = FontWeight.Bold, maxLines = 2, lineHeight = 19.sp)
+            (meta.roaster ?: meta.notes)?.let { Txt(it, size = 13.sp, color = c.soft, maxLines = 1) }
             Txt(
                 when {
                     b.active && day != null -> stringResource(R.string.beans_in_use_day, day)
@@ -398,6 +416,33 @@ private fun BeanItem(b: BeanEntity, modifier: Modifier, onClick: () -> Unit) {
                 size = 14.sp, color = if (b.active) c.acc else c.mute, maxLines = 1,
             )
         }
+        FreshRing(
+            if (day == null) 0f else day.toFloat() / BrewPrefs.BEAN_OK_DAYS,
+            size = 26.dp,
+            stale = day != null && day > BrewPrefs.BEAN_OK_DAYS,
+        )
+    }
+}
+
+/** "Roaster · origin" with the roast level as a small pill in its colour. */
+@Composable
+private fun MetaLine(meta: BeanMeta, size: androidx.compose.ui.unit.TextUnit) {
+    val c = LocalLuxe.current
+    val text = listOfNotNull(meta.roaster, meta.origin).joinToString(" · ")
+    if (text.isEmpty() && meta.roastLevel == null) return
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        meta.roastLevel?.let { r ->
+            val shape = RoundedCornerShape(10.dp)
+            Row(
+                Modifier.height(22.dp).clip(shape).background(c.chip).border(1.dp, c.line, shape).padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(roastTint(r) ?: c.mute))
+                Txt(stringResource(r.nameRes), size = 13.sp, weight = FontWeight.SemiBold, color = c.soft, maxLines = 1)
+            }
+        }
+        if (text.isNotEmpty()) Txt(text, Modifier.weight(1f, fill = false), size = size, color = c.mute, maxLines = 1)
     }
 }
 
@@ -438,9 +483,32 @@ private fun Editor(vm: LuxeViewModel, e: BeanEdit, settings: Map<String, String>
     var name by rememberSaveable { mutableStateOf((e as? BeanEdit.Edit)?.bean?.name.orEmpty()) }
     var roast by rememberSaveable { mutableLongStateOf(if (start >= 0) start else today - 3) }
     var roastKnown by rememberSaveable { mutableStateOf(start >= 0) }
-    // The first bean takes over the temperature set before beans existed (e.g. LO for Mokador).
-    var temp by rememberSaveable { mutableStateOf(BrewPrefs.temp(settings, "none")) }
+    // The first bean takes over the temperature set before beans existed (e.g. LO for Mokador); an edit starts on the bean's.
+    val startTemp = if (e is BeanEdit.Edit) BrewPrefs.temp(settings, BrewPrefs.scope(e.bean)) else BrewPrefs.temp(settings, "none")
+    var temp by rememberSaveable { mutableStateOf(startTemp) }
     var confirmDelete by remember { mutableStateOf(false) }
+
+    // What the bag says (New / Edit): roaster, roast level, origin, notes, photo (BeanMeta).
+    val withMeta = e is BeanEdit.New || e is BeanEdit.Edit
+    val meta0 = remember(e) { (e as? BeanEdit.Edit)?.let { BeanMeta.of(settings, it.bean.id) } ?: BeanMeta() }
+    var roaster by rememberSaveable { mutableStateOf(meta0.roaster.orEmpty()) }
+    var origin by rememberSaveable { mutableStateOf(meta0.origin.orEmpty()) }
+    var notes by rememberSaveable { mutableStateOf(meta0.notes.orEmpty()) }
+    var level by rememberSaveable { mutableStateOf(meta0.roastLevel?.key) }
+    var tempFromRoast by rememberSaveable { mutableStateOf(false) }
+    val scanUi by vm.bagScan.collectAsState()
+    DisposableEffect(Unit) { onDispose { vm.clearBagScan() } }
+    // A label read: its fields go in (the owner just asked for it); a name already typed on an edit stays.
+    LaunchedEffect(scanUi?.seq, scanUi?.scan) {
+        val r = scanUi?.scan ?: return@LaunchedEffect
+        r.name?.let { if (e is BeanEdit.New || name.isBlank()) name = it }
+        r.roaster?.let { roaster = it }
+        r.origin?.let { origin = it }
+        r.notes?.let { notes = it }
+        r.roastDate?.let { roast = it.toEpochDay().coerceAtMost(today); roastKnown = true }
+        r.roastLevel?.let { level = it.key; temp = it.temp; tempFromRoast = true }
+    }
+    val photo: Any? = scanUi?.thumb ?: vm.beanPhoto(meta0.photo)
 
     val title = when (e) {
         BeanEdit.New -> stringResource(R.string.ed_new)
@@ -453,10 +521,12 @@ private fun Editor(vm: LuxeViewModel, e: BeanEdit, settings: Map<String, String>
 
     fun save() {
         focus.clearFocus()
+        val meta = BeanMeta(roaster, RoastLevel.of(level), origin, notes, meta0.photo).clean()
+        val newPhoto = scanUi?.thumb
         when (e) {
-            BeanEdit.New -> vm.addBean(name, roastValue, temp)
+            BeanEdit.New -> vm.addBean(name, roastValue, temp, meta, newPhoto)
             is BeanEdit.Bag -> vm.newBag(e.bean, roastValue)
-            is BeanEdit.Edit -> vm.editBean(e.bean, name, roastValue)
+            is BeanEdit.Edit -> vm.editBean(e.bean, name, roastValue, meta, newPhoto, temp.takeIf { it != startTemp })
             is BeanEdit.Switch -> vm.switchTo(e.bean)
         }
         onDone()
@@ -471,28 +541,64 @@ private fun Editor(vm: LuxeViewModel, e: BeanEdit, settings: Map<String, String>
                 .padding(start = 22.dp, end = 18.dp, top = 16.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Lab(title, color = c.acc, maxLines = 2)
-            if (e is BeanEdit.New || e is BeanEdit.Edit) {
-                Field(stringResource(R.string.ed_name)) {
-                    NameInput(name, { name = it }) { focus.clearFocus() }
+            if (withMeta) {
+                // Header: title, the bag's photo (or its drawn badge) and "Scan the bag".
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Lab(title, Modifier.weight(1f), color = c.acc, maxLines = 2)
+                    BagThumb(photo, RoastLevel.of(level), 38.dp, 46.dp)
+                    ScanBagButton(vm, hasPhoto = photo != null)
                 }
-            }
-            if (e is BeanEdit.Switch) {
-                H(e.bean.name, 26.sp, maxLines = 2)
-                Txt(stringResource(R.string.ed_switch_body), size = 16.sp, color = c.soft, lineHeight = 22.sp)
+                val status = scanStatus(scanUi)
+                if (status != null) {
+                    Txt(status, size = 14.sp, color = if (scanUi?.busy == true || scanUi?.scan != null) c.acc else c.mute, lineHeight = 19.sp, maxLines = 2)
+                }
+                Column(
+                    Modifier.weight(1f).fillMaxWidth().fadeBottom(.9f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Field(stringResource(R.string.ed_name)) {
+                        NameInput(name, { name = it }) { focus.clearFocus() }
+                    }
+                    Field(stringResource(R.string.ed_roast)) {
+                        RoastPicker(roast, roastKnown, today, onShift = { roast = (roast + it).coerceAtMost(today); roastKnown = true }) {
+                            roastKnown = !roastKnown
+                        }
+                    }
+                    Field(stringResource(R.string.ed_roast_level)) {
+                        RoastLevelPills(RoastLevel.of(level)) { r ->
+                            level = r?.key
+                            if (r != null) { temp = r.temp; tempFromRoast = true }
+                        }
+                    }
+                    Field(LocalMachineProfile.current.codes(stringResource(R.string.beans_temp))) {
+                        TempPills(temp) { temp = it; tempFromRoast = false }
+                        if (tempFromRoast) Txt(stringResource(R.string.ed_temp_from_roast, temp.label), size = 14.sp, color = c.mute, maxLines = 1)
+                    }
+                    Field(stringResource(R.string.ed_roaster)) {
+                        MetaInput(roaster, stringResource(R.string.ed_roaster_hint), BeanMeta.ROASTER_MAX) { roaster = it }
+                    }
+                    Field(stringResource(R.string.ed_origin)) {
+                        MetaInput(origin, stringResource(R.string.ed_origin_hint), BeanMeta.ORIGIN_MAX) { origin = it }
+                    }
+                    Field(stringResource(R.string.ed_notes)) {
+                        MetaInput(notes, stringResource(R.string.ed_notes_hint), BeanMeta.NOTES_MAX) { notes = it }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                }
             } else {
-                Field(stringResource(R.string.ed_roast)) {
-                    RoastPicker(roast, roastKnown, today, onShift = { roast = (roast + it).coerceAtMost(today); roastKnown = true }) {
-                        roastKnown = !roastKnown
+                Lab(title, color = c.acc, maxLines = 2)
+                if (e is BeanEdit.Switch) {
+                    H(e.bean.name, 26.sp, maxLines = 2)
+                    Txt(stringResource(R.string.ed_switch_body), size = 16.sp, color = c.soft, lineHeight = 22.sp)
+                } else {
+                    Field(stringResource(R.string.ed_roast)) {
+                        RoastPicker(roast, roastKnown, today, onShift = { roast = (roast + it).coerceAtMost(today); roastKnown = true }) {
+                            roastKnown = !roastKnown
+                        }
                     }
                 }
             }
-            if (e is BeanEdit.New) {
-                Field(stringResource(R.string.beans_temp)) {
-                    TempPills(temp) { temp = it }
-                }
-            }
-            Spacer(Modifier.weight(1f))
+            if (!withMeta) Spacer(Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (e is BeanEdit.Edit) {
                     Row(

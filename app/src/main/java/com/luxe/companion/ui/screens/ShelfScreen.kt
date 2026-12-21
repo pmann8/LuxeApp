@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.Canvas
 import com.luxe.companion.ui.components.tasteColor
+import com.luxe.companion.ui.components.drinkName
 import com.luxe.companion.data.Taste
 import com.luxe.companion.LuxeViewModel
 import com.luxe.companion.R
@@ -44,8 +45,11 @@ import com.luxe.companion.ui.components.luxeBackground
 import com.luxe.companion.ui.components.steel
 import com.luxe.companion.ui.components.CtaKnob
 import com.luxe.companion.ui.theme.LocalAppLocale
+import com.luxe.companion.ui.theme.LocalClock24h
 import com.luxe.companion.ui.theme.LocalLuxe
 import com.luxe.companion.ui.theme.LocalMachineProfile
+import com.luxe.companion.ui.theme.formatClockParts
+import com.luxe.companion.ui.theme.formatClockTime
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDate
@@ -58,8 +62,8 @@ import java.util.Locale
 fun ShelfScreen(vm: LuxeViewModel) {
     val c = LocalLuxe.current
     val locale = LocalAppLocale.current
+    val use24h = LocalClock24h.current
     val profile = LocalMachineProfile.current
-    val timeFmt = remember(locale) { DateTimeFormatter.ofPattern("HH:mm", locale) }
     val dateFmt = remember(locale) { DateTimeFormatter.ofPattern("EEEE d MMMM", locale) }
     val bean by vm.activeBean.collectAsState()
     val settings by vm.settings.collectAsState()
@@ -102,10 +106,20 @@ fun ShelfScreen(vm: LuxeViewModel) {
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    H(
-                        at.format(timeFmt), 128.sp, tabular = true, maxLines = 1,
-                        letterSpacing = (-0.05).em,
-                    )
+                    val (clockDigits, clockPeriod) = formatClockParts(at, locale, use24h)
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        H(
+                            clockDigits, 128.sp, tabular = true, maxLines = 1,
+                            letterSpacing = (-0.05).em,
+                        )
+                        if (clockPeriod != null) {
+                            H(
+                                clockPeriod, 34.sp,
+                                modifier = Modifier.padding(bottom = 22.dp),
+                                color = c.soft, maxLines = 1,
+                            )
+                        }
+                    }
                     val b = bean
                     val scope = BrewPrefs.scope(b)
                     if (b != null) {
@@ -138,11 +152,11 @@ fun ShelfScreen(vm: LuxeViewModel) {
                         }
                     }
                     val usual = MachineFacts.drink(usualId)?.takeIf { profile.supports(it) } ?: MachineFacts.defaultDrink(profile)
-                    val grind = BrewPrefs.mine(settings, scope, usual.id) ?: BrewPrefs.rec(settings, scope, usual.id)
+                    val grind = BrewPrefs.mine(settings, scope, usual.id, profile.grindMax) ?: BrewPrefs.rec(settings, scope, usual.id, profile.grindMax)
                     val temp = BrewPrefs.temp(settings, scope).label
                     Txt(
-                        if (grind == null) stringResource(R.string.shelf_usual_nogrind, stringResource(usual.nameRes), temp)
-                        else stringResource(R.string.shelf_usual, stringResource(usual.nameRes), grind, temp),
+                        if (grind == null) stringResource(R.string.shelf_usual_nogrind, drinkName(usual), temp)
+                        else stringResource(R.string.shelf_usual, drinkName(usual), grind, temp),
                         Modifier.padding(start = 6.dp),
                         size = 15.sp, color = c.mute, maxLines = 1, minSize = 13.sp,
                     )
@@ -159,8 +173,9 @@ fun ShelfScreen(vm: LuxeViewModel) {
 @Composable
 private fun lastShot(atMillis: Long, today: LocalDate): String {
     val locale = LocalAppLocale.current
+    val use24h = LocalClock24h.current
     val t = LocalDateTime.ofInstant(Instant.ofEpochMilli(atMillis), ZoneId.systemDefault())
-    val time = t.format(DateTimeFormatter.ofPattern("HH:mm", locale))
+    val time = formatClockTime(t, locale, use24h)
     return when (t.toLocalDate()) {
         today -> stringResource(R.string.shelf_last_today, time)
         today.minusDays(1) -> stringResource(R.string.shelf_last_yesterday, time)

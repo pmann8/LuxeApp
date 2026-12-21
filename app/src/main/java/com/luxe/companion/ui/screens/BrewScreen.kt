@@ -17,10 +17,17 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.graphics.ImageBitmap
+import com.luxe.companion.guide.GuidePhotos
+import com.luxe.companion.guide.PhotoSpot
+import com.luxe.companion.ui.components.GuidePhotoView
+import com.luxe.companion.ui.components.rememberPhoto
 import com.luxe.companion.data.machine.AppPrefs
 import com.luxe.companion.data.machine.MachineModel
 import com.luxe.companion.data.machine.MachineProfile
 import com.luxe.companion.ui.components.Clip
+import com.luxe.companion.ui.components.drinkName
 import com.luxe.companion.ui.components.ClipAssets
 import com.luxe.companion.ui.theme.LocalAppLocale
 import com.luxe.companion.ui.theme.LocalMachineProfile
@@ -138,8 +145,8 @@ import kotlin.math.roundToInt
 /** Step 3 is tamping: the before-brew puck photo is offered there. */
 private const val GRIND_STEP = 2
 private const val TAMP_STEP = 3
-private const val DEFAULT_GRIND = 13 // middle of the 1..25 dial, only until the owner sets a value
-private const val STEP_DEG = 270f / 24f // one click of the side dial on our 270 degree sweep
+/** Minimum angular drag per click so a 60-step dial stays deliberate and easy to fine-tune. */
+private const val MIN_DRAG_DEG_PER_CLICK = 9f
 /** The open step's width when the grind dial sits beside it (the grind step); wider on every other step. */
 private val OPEN_W = 290.dp
 /** The text column of the wide card keeps the narrow card's width, so nothing reflows when it widens. */
@@ -174,8 +181,9 @@ fun BrewScreen(
     val bean by vm.activeBean.collectAsState()
     val scope = BrewPrefs.scope(bean)
 
-    val rec = BrewPrefs.rec(settings, scope, drink.id)
-    val mine = BrewPrefs.mine(settings, scope, drink.id) ?: rec ?: DEFAULT_GRIND
+    val scale = profile.grindMax
+    val rec = BrewPrefs.rec(settings, scope, drink.id, scale)
+    val mine = BrewPrefs.mine(settings, scope, drink.id, scale) ?: rec ?: profile.grindDefault
     val strength = Strength.ofDots(settings["strength.${drink.id}"]?.toIntOrNull()) ?: drink.defaultStrength
     val temp = BrewPrefs.temp(settings, scope)
     // Inside a recipe (owner, 2026-12-12) the guide is shorter: the recipe's own first step already fitted the
@@ -204,7 +212,13 @@ fun BrewScreen(
         }
     }
 
-    val steps = brewSteps(drink, strength, mine, rec, profile)
+    // The app cannot see the machine's STRENGTH: when it differs from the last shot of this drink (a coach
+    // step, a tap on the tag), the brew step says so loudly (owner, 2026-12-15: shot logged ••• on a •• machine).
+    val shots by vm.shots.collectAsState()
+    val guestOn = com.luxe.companion.data.Guest.isOn(settings)
+    val lastDots = remember(shots, drink.id) { shots.filter { it.drinkId == drink.id }.maxByOrNull { it.atMillis }?.strengthDots }
+    val lastStrength = Strength.ofDots(lastDots)?.takeIf { it != strength && (drink.kind == DrinkKind.ESPRESSO || drink.kind == DrinkKind.AMERICANO) }
+    val steps = brewSteps(drink, strength, mine, rec, profile, lastStrength)
     val shortTitles = listOf(
         stringResource(R.string.step_short_basket), stringResource(R.string.step_short_grind, mine),
         stringResource(R.string.step_short_tamp), stringResource(R.string.step_short_lock),
@@ -229,7 +243,7 @@ fun BrewScreen(
     // The brew step listens for the pump (owner, 2026-12-11): pressing START BREW without tapping
     // "Sono pronto" still times the shot. The pump's first pulse starts it, and the timer opens running.
     val onBrewStep = step == last
-    DisposableEffect(onBrewStep, micGranted) {
+    DisposableEffect(onBrewStep, micGranted, strength, temp) {
         if (onBrewStep) {
             vm.startTimerFor(setup)
             if (micGranted) vm.startProbe("brew")
@@ -249,6 +263,7 @@ fun BrewScreen(
     var playing by remember(step, clipAvailable) {
         mutableStateOf(clipAvailable && (if (step == GRIND_STEP) startPlaying && step == startStep else true))
     }
+    var photoOpen by remember(step) { mutableStateOf<Pair<ImageBitmap, PhotoSpot>?>(null) }
     val video = StepVideo(
         name = clipName, model = profile.model, available = clipAvailable, playing = playing && clipAvailable,
         progress = { 0f }, show = { if (clipAvailable) playing = true }, stop = { playing = false },
@@ -269,22 +284,27 @@ fun BrewScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
                 ) {
                     LuxeIcon(Icons.Back, 18.dp, c.acc)
-                    Txt(stringResource(recipe.nameRes), size = 16.sp, weight = FontWeight.SemiBold, color = c.acc, maxLines = 1)
+                    Txt(drinkName(recipe), size = 16.sp, weight = FontWeight.SemiBold, color = c.acc, maxLines = 1)
                 }
             }
-            H(stringResource(drink.nameRes), 24.sp, Modifier.weight(1f), maxLines = 1, minSize = 18.sp)
+            H(drinkName(drink), 24.sp, Modifier.weight(1f), maxLines = 1, minSize = 18.sp)
             Tag(drink.basket?.let { stringResource(it.shortRes) } ?: "—")
             val dose = drink.doseG?.let { stringResource(R.string.value_g, num(it)) }
-            val out = drink.outputMl[strength]?.let { stringResource(R.string.value_ml, num(it)) }
+            val out = drink.outputFor(strength)?.let { stringResource(R.string.value_ml, num(it)) }
             if (dose != null || out != null) {
                 Tag(listOfNotNull(dose, out).joinToString(" → "))
             }
-            SettingTag(strength.glyph, null, c.acc, stringResource(R.string.strength)) {
-                vm.put("strength.${drink.id}", strength.next().dots.toString())
-            }
-            if (drink.tempControl) {
-                SettingTag(temp.label, stringResource(R.string.brew_temp_tag), c.ink, stringResource(R.string.row_temp)) {
-                    vm.put(BrewPrefs.tempKey(scope), temp.next().name)
+            if (guestOn) {
+                Tag(strength.glyph, valueColor = c.acc)
+                if (drink.tempControl) Tag(temp.label, stringResource(R.string.brew_temp_tag))
+            } else {
+                SettingTag(strength.glyph, null, c.acc, stringResource(R.string.strength)) {
+                    vm.put("strength.${drink.id}", strength.next().dots.toString())
+                }
+                if (drink.tempControl) {
+                    SettingTag(temp.label, stringResource(R.string.brew_temp_tag), c.ink, stringResource(R.string.row_temp)) {
+                        vm.put(BrewPrefs.tempKey(scope), temp.next().name)
+                    }
                 }
             }
         }
@@ -299,14 +319,32 @@ fun BrewScreen(
             val (title, detail) = steps[step - 1]
             // After tamping is when the before-brew puck photo makes sense.
             val extra = if (step == TAMP_STEP) stringResource(R.string.step_puck_photo) to { vm.startTimerFor(setup); onPuck() } else null
+            val spot = remember(profile.model, step) { GuidePhotos.brewSpot(profile.model, step) }
+            val photoDone = vm.photos.status.collectAsState().value.done
+            val photoFile = remember(profile.model, spot, photoDone) { spot?.let { vm.photos.file(profile.model, it.photo) } }
+            val photoBmp = rememberPhoto(photoFile)
+            val photoPair = if (photoBmp != null && spot != null) photoBmp to spot else null
+            LaunchedEffect(photoPair != null) {
+                if (startPlaying && step == startStep && onGrindStep && !clipAvailable && photoPair != null) photoOpen = photoPair
+            }
             OpenStep(
                 shown.indexOf(step) + 1, title, detail, Modifier.weight(1f).fillMaxHeight(), wide = !onGrindStep, video = video, extra = extra,
+                photo = photoPair,
+                // Grind step without its clip: "?" opens the photo over the card and the dial instead.
+                onPhotoHelp = if (onGrindStep && !clipAvailable && photoPair != null) { { photoOpen = photoPair } } else null,
                 display = if (onGrindStep) { {
                     MachineDisplay(mine, rec, editingRec) { machine ->
-                        if (machine && rec == null) vm.put(BrewPrefs.recKey(scope, drink.id), mine.toString())
+                        if (machine && rec == null) vm.put(BrewPrefs.recKey(scope, drink.id, scale), mine.toString())
                         editingRec = machine
                     }
                 } } else null,
+                controls = if (onBrewStep && !guestOn && (drink.kind == DrinkKind.ESPRESSO || drink.kind == DrinkKind.AMERICANO)) {
+                    {
+                        StrengthPicker(drink, strength) { picked ->
+                            vm.put("strength.${drink.id}", picked.dots.toString())
+                        }
+                    }
+                } else null,
                 ear = when (step) {
                     GRIND_STEP -> { { GrindEar(vm) } }
                     last -> { { PumpEar(vm) } }
@@ -337,17 +375,55 @@ fun BrewScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            val dialVal = if (editingRec) rec ?: mine else mine
+            fun saveDial(v: Int) {
+                val clamped = v.coerceIn(MachineFacts.GRIND_FINEST, scale)
+                vm.put(if (editingRec) BrewPrefs.recKey(scope, drink.id, scale) else BrewPrefs.mineKey(scope, drink.id, scale), clamped.toString())
+            }
             GrindDial(
-                value = if (editingRec) rec ?: mine else mine,
+                value = dialVal,
                 mine = mine,
                 recommended = rec,
                 caption = stringResource(if (editingRec) R.string.dial_rec else R.string.dial_mine),
                 captionAccent = editingRec,
                 diameter = 196.dp,
-            ) { v ->
-                vm.put(if (editingRec) BrewPrefs.recKey(scope, drink.id) else BrewPrefs.mineKey(scope, drink.id), v.toString())
+                max = scale,
+                onChange = ::saveDial,
+            )
+            if (scale > MachineFacts.GRIND_COARSEST) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(c.chip)
+                            .border(1.dp, c.edge, CircleShape)
+                            .press(enabled = dialVal > MachineFacts.GRIND_FINEST) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                saveDial(dialVal - 1)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) { Txt("−", size = 16.sp, weight = FontWeight.Bold, color = if (dialVal > MachineFacts.GRIND_FINEST) c.ink else c.mute) }
+                    Lab(stringResource(R.string.dial_label))
+                    Box(
+                        Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(c.chip)
+                            .border(1.dp, c.edge, CircleShape)
+                            .press(enabled = dialVal < scale) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                saveDial(dialVal + 1)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) { Txt("+", size = 16.sp, weight = FontWeight.Bold, color = if (dialVal < scale) c.ink else c.mute) }
+                }
+            } else {
+                Lab(stringResource(R.string.dial_label))
             }
-            Lab(stringResource(R.string.dial_label))
             val hint = when {
                 editingRec -> stringResource(R.string.hint_rec_editing)
                 rec == null -> stringResource(R.string.hint_rec_unknown)
@@ -362,6 +438,15 @@ fun BrewScreen(
             }
             // The grind step's clip opens over the card and the dial (owner, 2026-12-12: not the whole
             // screen), at its own shape; a tap anywhere closes it.
+            photoOpen?.takeIf { onGrindStep }?.let { (bmp, sp) ->
+                Box(Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)).background(Color(0xFF0D0F11)).press { photoOpen = null }) {
+                    GuidePhotoView(bmp, sp, Modifier.fillMaxSize(), animate = !LocalInspectionMode.current)
+                    Txt(
+                        stringResource(R.string.brew_video_close), Modifier.align(Alignment.BottomStart).padding(16.dp),
+                        size = 15.sp, weight = FontWeight.SemiBold, color = Color(0xFFF2EFEA), maxLines = 1, shadow = OVER_CLIP,
+                    )
+                }
+            }
             if (onGrindStep && video.playing) {
                 Box(
                     Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)).background(Color(0xFF0D0F11)).press(onClick = video.stop),
@@ -426,7 +511,7 @@ private fun menuWord(drink: Drink) = when {
 }
 
 @Composable
-private fun brewSteps(drink: Drink, strength: Strength, mine: Int, rec: Int?, profile: MachineProfile): List<Pair<String, String>> {
+private fun brewSteps(drink: Drink, strength: Strength, mine: Int, rec: Int?, profile: MachineProfile, changedFrom: Strength? = null): List<Pair<String, String>> {
     val basket = drink.basket ?: Basket.DOUBLE
     val grindDetail = if (rec == null || rec == mine) {
         stringResource(R.string.step_grind_detail, mine)
@@ -449,7 +534,11 @@ private fun brewSteps(drink: Drink, strength: Strength, mine: Int, rec: Int?, pr
         // The machine keeps the last drink chosen: a leftover americano would pour 122 ml of water.
         stringResource(R.string.step_select_title, stringResource(menuWord(drink))) to
             stringResource(R.string.step_select_detail, stringResource(menuWord(drink))),
-        stringResource(R.string.step_brew_title) to stringResource(R.string.step_brew_detail, strength.glyph),
+        if (changedFrom != null) {
+            stringResource(R.string.step_brew_title_changed, strength.glyph) to stringResource(R.string.step_brew_detail_changed, strength.glyph, changedFrom.glyph)
+        } else {
+            stringResource(R.string.step_brew_title) to stringResource(R.string.step_brew_detail, strength.glyph)
+        },
     )
 }
 
@@ -510,7 +599,10 @@ private fun PumpEar(vm: LuxeViewModel) {
 private fun OpenStep(
     n: Int, title: String, detail: String, modifier: Modifier,
     wide: Boolean, video: StepVideo,
+    photo: Pair<ImageBitmap, PhotoSpot>? = null,
+    onPhotoHelp: (() -> Unit)? = null,
     extra: Pair<String, () -> Unit>? = null,
+    controls: (@Composable () -> Unit)? = null,
     ear: (@Composable () -> Unit)? = null,
     display: (@Composable () -> Unit)? = null,
     actions: @Composable () -> Unit, onNext: () -> Unit,
@@ -539,14 +631,36 @@ private fun OpenStep(
                     if (video.playing) VideoTag(Modifier.align(Alignment.TopEnd).padding(12.dp))
                     else IdleRing(video, 56.dp, Modifier.align(Alignment.Center), label = true)
                 }
-                StepText(n, title, detail, Modifier.width(TEXT_W).fillMaxHeight().press(onClick = onNext), extra, ear, null, actions, endPad = 0.dp)
+                StepText(n, title, detail, Modifier.width(TEXT_W).fillMaxHeight().press(onClick = onNext), extra, controls, ear, null, actions, endPad = 0.dp)
+            }
+            wide && photo != null -> {
+                // No clip for this step: Ninja's photo of this machine takes its place, the control ringed (2026-12-15).
+                val photoW = maxWidth - TEXT_W + 20.dp
+                Box(
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(photoW)
+                        .fillMaxHeight()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(Brush.horizontalGradient(0f to Color.Transparent, .32f to Color.Black), blendMode = BlendMode.DstIn)
+                        },
+                ) {
+                    GuidePhotoView(photo.first, photo.second, Modifier.fillMaxSize(), animate = !LocalInspectionMode.current)
+                }
+                StepText(n, title, detail, Modifier.width(TEXT_W).fillMaxHeight().press(onClick = onNext), extra, controls, ear, null, actions, endPad = 0.dp)
             }
             wide -> {
-                StepText(n, title, detail, Modifier.fillMaxSize().press(onClick = onNext), extra, ear, null, actions, endPad = 0.dp)
+                StepText(n, title, detail, Modifier.fillMaxSize().press(onClick = onNext), extra, controls, ear, null, actions, endPad = 0.dp)
             }
             else -> {
-                StepText(n, title, detail, Modifier.fillMaxSize().press(onClick = onNext), extra, ear, display, actions, endPad = if (video.available) 48.dp else 0.dp)
+                val help = video.available || onPhotoHelp != null
+                StepText(n, title, detail, Modifier.fillMaxSize().press(onClick = onNext), extra, controls, ear, display, actions, endPad = if (help) 48.dp else 0.dp)
                 if (video.available) IdleRing(video, 44.dp, Modifier.align(Alignment.TopEnd).padding(10.dp))
+                else if (onPhotoHelp != null) {
+                    IdleRing(StepVideo(video.name, video.model, false, false, { 0f }, onPhotoHelp, {}), 44.dp, Modifier.align(Alignment.TopEnd).padding(10.dp))
+                }
             }
         }
     }
@@ -555,13 +669,18 @@ private fun OpenStep(
 @Composable
 private fun StepText(
     n: Int, title: String, detail: String, modifier: Modifier,
-    extra: Pair<String, () -> Unit>?, ear: (@Composable () -> Unit)?, display: (@Composable () -> Unit)?,
+    extra: Pair<String, () -> Unit>?, controls: (@Composable () -> Unit)?, ear: (@Composable () -> Unit)?, display: (@Composable () -> Unit)?,
     actions: @Composable () -> Unit, endPad: Dp,
 ) {
     val c = LocalLuxe.current
     Column(
-        modifier.padding(start = 16.dp, top = 14.dp, end = 18.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier.padding(
+            start = 16.dp,
+            top = if (controls != null) 12.dp else 14.dp,
+            end = 18.dp,
+            bottom = if (controls != null) 14.dp else 18.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(if (controls != null) 8.dp else 12.dp),
     ) {
         Row(
             Modifier.padding(end = endPad),
@@ -582,10 +701,17 @@ private fun StepText(
             contentAlignment = Alignment.TopStart,
             label = "detail",
         ) { d ->
-            // Shrinks (to 14 sp at most) rather than cut a long instruction.
-            Txt(markBold(d), Modifier.fillMaxWidth(), size = 18.sp, lineHeight = 1.38.em, color = c.soft, minSize = 14.sp)
+            // Shrinks rather than cut a long instruction.
+            Txt(
+                markBold(d), Modifier.fillMaxWidth(),
+                size = if (controls != null) 15.sp else 18.sp,
+                lineHeight = if (controls != null) 1.3.em else 1.38.em,
+                color = c.soft,
+                minSize = if (controls != null) 12.sp else 14.sp,
+            )
         }
         display?.invoke()
+        controls?.invoke()
         ear?.invoke()
         extra?.let { (label, act) -> Ghost(label, Modifier.fillMaxWidth(), icon = Icons.Camera, onClick = act) }
         actions()
@@ -781,11 +907,12 @@ private fun Segment(label: String, value: String, on: Boolean, onClick: () -> Un
     }
 }
 
-private fun grindAngle(v: Float): Float = -135f + (v - 1f) * STEP_DEG
+private fun grindAngle(v: Float, stepDeg: Float): Float = -135f + (v - 1f) * stepDeg
 
 /**
- * The side grind dial, 1 (finest) to 25 (coarsest), over a 270 degree sweep.
- * Drag around it like the machine's crown: each 11.25 degrees is one click, with a haptic tick.
+ * The side grind dial, 1 (finest) to [max] (coarsest: 25 full-size, 60 Mini), over a 270 degree sweep.
+ * Drag around it like the machine's crown with a haptic tick per click; on 60-step Mini dials, angular drag
+ * sensitivity is decoupled to at least [MIN_DRAG_DEG_PER_CLICK] per click so single-click selection stays calm.
  * The knob follows the finger while dragging and the value is saved on release.
  */
 @Composable
@@ -796,10 +923,13 @@ fun GrindDial(
     caption: String,
     captionAccent: Boolean,
     diameter: Dp = 214.dp,
+    max: Int = MachineFacts.GRIND_COARSEST,
     onChange: (Int) -> Unit,
 ) {
     val c = LocalLuxe.current
     val haptic = LocalHapticFeedback.current
+    val stepDeg = 270f / (max - MachineFacts.GRIND_FINEST).coerceAtLeast(1)
+    val dragDegPerClick = maxOf(stepDeg, MIN_DRAG_DEG_PER_CLICK)
     val latestValue by rememberUpdatedState(value)
     val latestOnChange by rememberUpdatedState(onChange)
     var dragging by remember { mutableStateOf(false) }
@@ -808,7 +938,7 @@ fun GrindDial(
     val shown = if (dragging) dragValue else value
 
     val springAngle by animateFloatAsState(
-        grindAngle(shown.toFloat()),
+        grindAngle(shown.toFloat(), stepDeg),
         spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "knob",
     )
@@ -817,7 +947,7 @@ fun GrindDial(
     Box(
         Modifier
             .size(diameter)
-            .pointerInput(Unit) {
+            .pointerInput(max) {
                 fun angleAt(p: Offset): Float {
                     val dx = p.x - size.width / 2f
                     val dy = p.y - size.height / 2f
@@ -832,7 +962,7 @@ fun GrindDial(
                         turned = 0f
                         from = latestValue
                         dragValue = from
-                        dragAngle = grindAngle(from.toFloat())
+                        dragAngle = grindAngle(from.toFloat(), stepDeg)
                         dragging = true
                     },
                     onDrag = { change, _ ->
@@ -843,9 +973,9 @@ fun GrindDial(
                         if (d < -180f) d += 360f
                         last = a
                         turned += d
-                        val raw = from + turned / STEP_DEG
-                        val clamped = raw.coerceIn(MachineFacts.GRIND_FINEST.toFloat(), MachineFacts.GRIND_COARSEST.toFloat())
-                        dragAngle = grindAngle(clamped)
+                        val raw = from + turned / dragDegPerClick
+                        val clamped = raw.coerceIn(MachineFacts.GRIND_FINEST.toFloat(), max.toFloat())
+                        dragAngle = grindAngle(clamped, stepDeg)
                         val v = clamped.roundToInt()
                         if (v != dragValue) {
                             dragValue = v
@@ -869,19 +999,34 @@ fun GrindDial(
             face(c, size.minDimension / 2f - 10.dp.toPx())
             // Ticks start 17 dp inside the rim, whatever the size (they ran past it at 176 dp).
             val top = center.y - (size.minDimension / 2f - 17.dp.toPx())
-            for (v in MachineFacts.GRIND_FINEST..MachineFacts.GRIND_COARSEST) {
-                val major = v == 1 || v % 5 == 0
+            val dense = max > MachineFacts.GRIND_COARSEST
+            for (v in MachineFacts.GRIND_FINEST..max) {
+                val major = if (dense) (v == 1 || v % 10 == 0) else (v == 1 || v % 5 == 0)
+                val mid = dense && !major && v % 5 == 0
                 val isRec = v == recommended
                 val isMine = v == mine && captionAccent // show "mine" as a marker while setting the machine value
-                val h = (if (isRec || isMine) 14 else if (major) 9 else 5).dp.toPx()
+                val h = when {
+                    isRec || isMine -> 14f
+                    major -> 9f
+                    mid -> 6.5f
+                    dense -> 4f
+                    else -> 5f
+                }.dp.toPx()
                 val colour = when {
                     isRec -> c.fill
                     isMine -> c.ink
                     major -> c.tick2
+                    mid -> c.tick2.copy(alpha = .7f)
+                    dense -> c.tick.copy(alpha = .5f)
                     else -> c.tick
                 }
-                rotate(grindAngle(v.toFloat())) {
-                    drawLine(colour, Offset(center.x, top), Offset(center.x, top + h), (if (isRec || isMine) 3 else 2).dp.toPx(), StrokeCap.Round)
+                val stroke = when {
+                    isRec || isMine -> 3f
+                    dense && !major -> 1.25f
+                    else -> 2f
+                }.dp.toPx()
+                rotate(grindAngle(v.toFloat(), stepDeg)) {
+                    drawLine(colour, Offset(center.x, top), Offset(center.x, top + h), stroke, StrokeCap.Round)
                 }
             }
         }
@@ -924,6 +1069,60 @@ fun GrindDial(
                 H(v.toString(), 34.sp, tabular = true, maxLines = 1)
             }
             Txt(caption, size = 13.sp, color = if (captionAccent) c.acc else c.mute, maxLines = 1)
+        }
+    }
+}
+
+/**
+ * Interactive 3-dot STRENGTH selector on the Brew step: shows each dot level alongside the resulting output
+ * volume (ml) so espresso and americano shot sizes are unmistakable and one tap away.
+ */
+@Composable
+private fun StrengthPicker(drink: Drink, current: Strength, onPick: (Strength) -> Unit) {
+    val c = LocalLuxe.current
+    val outer = RoundedCornerShape(16.dp)
+    val pill = RoundedCornerShape(13.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(outer)
+            .background(c.chip)
+            .border(1.dp, c.glassBd, outer)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Strength.entries.forEach { st ->
+            val on = st == current
+            val ml = drink.outputFor(st)
+            Column(
+                Modifier
+                    .weight(1f)
+                    .height(if (ml != null) 40.dp else 34.dp)
+                    .clip(pill)
+                    .background(if (on) c.inv else Color.Transparent)
+                    .press { onPick(st) }
+                    .padding(horizontal = 4.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Txt(
+                    st.glyph,
+                    size = 14.sp,
+                    weight = FontWeight.Bold,
+                    color = if (on) c.onInv else c.acc,
+                    maxLines = 1,
+                )
+                if (ml != null) {
+                    Txt(
+                        stringResource(R.string.value_ml, num(ml)),
+                        size = 11.sp,
+                        weight = if (on) FontWeight.Bold else FontWeight.Medium,
+                        color = if (on) c.onInv.copy(alpha = .85f) else c.soft,
+                        maxLines = 1,
+                        minSize = 10.sp,
+                    )
+                }
+            }
         }
     }
 }

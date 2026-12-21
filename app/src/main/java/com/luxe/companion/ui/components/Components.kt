@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -71,6 +72,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.luxe.companion.R
 import com.luxe.companion.ui.theme.DmSans
 import com.luxe.companion.ui.theme.Jakarta
 import com.luxe.companion.ui.theme.LocalLuxe
@@ -144,6 +146,7 @@ fun H(
     maxLines: Int = 2,
     minSize: TextUnit = TextUnit.Unspecified,
     shadow: Shadow? = null,
+    align: TextAlign = TextAlign.Unspecified,
 ) {
     BasicText(
         text = text,
@@ -151,6 +154,7 @@ fun H(
         style = TextStyle(
             shadow = shadow,
             color = color,
+            textAlign = align,
             fontSize = size,
             fontFamily = Jakarta,
             fontWeight = FontWeight.Bold,
@@ -608,7 +612,7 @@ fun InvButton(label: String, modifier: Modifier = Modifier, onClick: () -> Unit)
 
 /** Round glass stepper button (.rb.glass). */
 @Composable
-fun RoundButton(symbol: String, description: String, repeat: Boolean = false, onClick: () -> Unit) {
+fun RoundButton(symbol: String, description: String, repeat: Boolean = false, size: Dp = 44.dp, onClick: () -> Unit) {
     val latest by rememberUpdatedState(onClick)
     val scope = rememberCoroutineScope()
     // With [repeat], holding the button keeps stepping, faster and faster (long date ranges).
@@ -631,12 +635,12 @@ fun RoundButton(symbol: String, description: String, repeat: Boolean = false, on
     Box(
         Modifier
             .then(touch)
-            .size(44.dp)
+            .size(size)
             .glass(CircleShape)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        Txt(symbol, size = 22.sp, lineHeight = 22.sp)
+        Txt(symbol, size = 22.sp * (size / 44.dp), lineHeight = 22.sp * (size / 44.dp))
     }
 }
 
@@ -702,8 +706,12 @@ object Icons {
     val Refresh = IconSpec(listOf("M20 11a8 8 0 1 0-2.3 5.7", "M20 5v6h-6"), stroke = 2f)
     val Edit = IconSpec(listOf("M4 20h4L19 9l-4-4L4 16z", "M13.5 6.5l4 4"), stroke = 2f)
     val Swap = IconSpec(listOf("M4 8h14l-4-4", "M20 16H6l4 4"), stroke = 2f)
+    /** Shopping list (owner, 2026-12-15): La mia dispensa. */
+    val ShoppingList = IconSpec(listOf("M9 3.5h6v3H9z", "M15 5h3v16H6V5h3", "M9 11h.01M12 11h4M9 15h.01M12 15h4"), stroke = 1.9f)
     val Bag = IconSpec(listOf("M6 7h12l1 14H5z", "M9 10V6a3 3 0 0 1 6 0v4"), stroke = 2f)
     val Water = IconSpec(listOf("M12 3s6 7 6 11a6 6 0 0 1-12 0c0-4 6-11 6-11z"), stroke = 2f)
+    val Lock = IconSpec(listOf("M6 11h12v9H6z", "M8.5 11V8a3.5 3.5 0 0 1 7 0v3"), stroke = 2f)
+    val Share = IconSpec(listOf("M12 15V4", "M8 8l4-4 4 4", "M5 13v7h14v-7"), stroke = 2f)
     val Leaf = IconSpec(listOf("M5 19c0-9 6-14 15-14 0 9-5 15-14 15", "M5 19l7-7"), stroke = 2f)
 }
 
@@ -771,6 +779,21 @@ fun NavRail(
                 },
         )
         group(bottom)
+    }
+}
+
+/**
+ * Guest mode's rail: back one screen and, under it, the host's menu, both above the notch. It is as wide as [NavRail],
+ * so the guides keep their layout and stay clear of the notch.
+ */
+@Composable
+fun GuestRail(onBack: () -> Unit, onHome: () -> Unit) {
+    Column(
+        Modifier.width(52.dp).fillMaxHeight().padding(start = 6.dp, top = 18.dp, bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        RailButton(Icons.Back, stringResource(R.string.rc_back), true, onBack)
+        RailButton(Icons.Cup, stringResource(R.string.nav_drinks), false, onHome)
     }
 }
 

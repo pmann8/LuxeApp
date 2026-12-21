@@ -12,6 +12,7 @@ import java.net.SocketException
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
+import org.json.JSONObject
 
 /**
  * Tiny HTTP server on the local Wi-Fi for puck photos (decided direction in CLAUDE.md).
@@ -21,18 +22,37 @@ import kotlin.concurrent.thread
  * shrinks the photo in the browser and POSTs the JPEG to `/u/<token>`. Each token is tied to one
  * stage (before/after), works once and expires after [TOKEN_TTL_MS]. No app on the Pixel.
  * Runs only while the puck screen is open.
+ *
+ * Every page is the companion web build (`web/companion.html`, same design system as the app and the web app),
+ * served from the APK's assets under `/a/`. After an upload the page polls `/s/<token>`: the dock reports the
+ * puck verdict, or the key test, there with [report].
  */
 class PuckServer(
     private val dir: File,
     private val clipsDir: File = File(dir.parentFile ?: dir, "clips"),
     private val langProvider: () -> String = { "en" },
-    private val onKey: (String) -> Unit = {},
+    /** Files under the APK's assets (the companion build), null when missing. */
+    private val asset: (String) -> ByteArray? = { null },
+    private val onKey: (token: String, key: String) -> Unit = { _, _ -> },
     private val onClip: (model: String, name: String) -> Unit = { _, _ -> },
-    private val onPhoto: (stage: String, file: File) -> Unit,
+    /** A puck upload started (true) or broke off before a photo came of it (false). */
+    private val onIncoming: (Boolean) -> Unit = {},
+    /** The address the QR codes point at: the Wi-Fi one (tests pass the loopback). */
+    private val address: () -> String? = { lanAddress() },
+    private val onPhoto: (token: String, stage: String, file: File) -> Unit,
 ) {
     private class Token(val stage: String, val created: Long)
+    private class Status(val json: String, val at: Long)
 
     private val tokens = ConcurrentHashMap<String, Token>()
+    /** What the dock made of an upload, by the token it came with: read by the page at `/s/<token>`. */
+    private val statuses = ConcurrentHashMap<String, Status>()
+
+    /** The dock's answer for the upload made with [token] (JSON with a `state`), shown on the phone's page. */
+    fun report(token: String, json: JSONObject) {
+        statuses.entries.removeIf { System.currentTimeMillis() - it.value.at > TOKEN_TTL_MS }
+        statuses[token] = Status(json.toString(), System.currentTimeMillis())
+    }
     private var socket: ServerSocket? = null
     private val random = SecureRandom()
 
@@ -54,11 +74,12 @@ class PuckServer(
         runCatching { socket?.close() }
         socket = null
         tokens.clear()
+        statuses.clear()
     }
 
     /** New one-time upload URL for [stage], or null without a Wi-Fi address. */
     fun newUrl(stage: String): String? {
-        val ip = lanAddress() ?: return null
+        val ip = address() ?: return null
         tokens.entries.removeIf { it.value.stage == stage }
         val bytes = ByteArray(9).also { random.nextBytes(it) }
         val t = bytes.joinToString("") { "%02x".format(it) }
@@ -68,7 +89,7 @@ class PuckServer(
 
     /** New one-time URL to paste a Gemini API key from a pocket phone over local Wi-Fi. */
     fun newKeyUrl(): String? {
-        val ip = lanAddress() ?: return null
+        val ip = address() ?: return null
         tokens.entries.removeIf { it.value.stage == STAGE_KEY }
         val bytes = ByteArray(9).also { random.nextBytes(it) }
         val t = bytes.joinToString("") { "%02x".format(it) }
@@ -78,7 +99,7 @@ class PuckServer(
 
     /** Multi-file upload URL (15 min TTL, easy 4-digit PIN) to push step video clips + posters over Wi-Fi. */
     fun newClipsUrl(modelId: String): String? {
-        val ip = lanAddress() ?: return null
+        val ip = address() ?: return null
         val stage = "$STAGE_CLIPS$modelId"
         tokens.entries.removeIf { it.value.stage.startsWith(STAGE_CLIPS) }
         val pin = "%04d".format(random.nextInt(10_000))
@@ -112,23 +133,19 @@ class PuckServer(
         val query = rawPath.substringAfter('?', "")
         when {
             // Connectivity check: http://<dock>:8765/ answers while the puck screen is open.
-            method == "GET" && path == "/" -> {
-                val it = langProvider() == "it"
-                val okTitle = if (it) "Dock raggiungibile ✓" else "Dock reachable ✓"
-                val okBody = if (it) "Ora inquadra il QR sul dock." else "Now scan the QR code on the dock."
-                respond(
-                    out, 200, HTML,
-                    "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>" +
-                        "<body style='font:20px sans-serif;background:#16181b;color:#eee;padding:32px'>" +
-                        "<h2 style='color:#e8b26a'>$okTitle</h2>$okBody</body>",
-                )
+            method == "GET" && path == "/" -> companion(out, 200, JSONObject().put("kind", "home"))
+            method == "GET" && path.startsWith("/a/") -> serveAsset(out, path.removePrefix("/a/"))
+            method == "GET" && path.startsWith("/s/") -> {
+                val st = statuses[path.removePrefix("/s/")]
+                if (st == null) respond(out, 404, "application/json", """{"state":"unknown"}""")
+                else respond(out, 200, "application/json", st.json)
             }
             method == "GET" && path.startsWith("/c/") -> {
                 val token = path.removePrefix("/c/")
                 val t = valid(token)?.takeIf { it.stage.startsWith(STAGE_CLIPS) }
-                    ?: return respond(out, 410, HTML, clipsPage(null, ""))
+                    ?: return companion(out, 410, JSONObject().put("kind", "expired").put("what", "clips"))
                 val model = t.stage.removePrefix(STAGE_CLIPS)
-                respond(out, 200, HTML, clipsPage(token, model))
+                companion(out, 200, JSONObject().put("kind", "clips").put("token", token).put("model", model))
             }
             method == "POST" && path.startsWith("/c/") -> {
                 val token = path.removePrefix("/c/")
@@ -155,9 +172,9 @@ class PuckServer(
             }
             method == "GET" && path.startsWith("/k/") -> {
                 val token = path.removePrefix("/k/")
-                val t = valid(token)?.takeIf { it.stage == STAGE_KEY }
-                    ?: return respond(out, 410, HTML, keyPage(null))
-                respond(out, 200, HTML, keyPage(token))
+                valid(token)?.takeIf { it.stage == STAGE_KEY }
+                    ?: return companion(out, 410, JSONObject().put("kind", "expired").put("what", "key"))
+                companion(out, 200, JSONObject().put("kind", "key").put("token", token))
             }
             method == "POST" && path.startsWith("/k/") -> {
                 val token = path.removePrefix("/k/")
@@ -169,30 +186,35 @@ class PuckServer(
                 val key = bytes.toString(Charsets.UTF_8).trim()
                 if (key.length < 10) return respond(out, 400, "text/plain", "key too short")
                 tokens.remove(token)
+                report(token, JSONObject().put("state", "testing"))
                 respond(out, 200, "application/json", """{"ok":true}""")
-                onKey(key)
+                onKey(token, key)
             }
             method == "GET" && path.startsWith("/p/") -> {
                 val token = path.removePrefix("/p/")
-                val t = valid(token) ?: return respond(out, 410, HTML, page(null, null))
-                respond(out, 200, HTML, page(token, t.stage))
+                val t = valid(token)?.takeIf { it.stage in PHOTO_STAGES }
+                    ?: return companion(out, 410, JSONObject().put("kind", "expired").put("what", "puck"))
+                companion(out, 200, JSONObject().put("kind", "puck").put("token", token).put("stage", t.stage).put("maxPx", MAX_PX))
             }
             method == "POST" && path.startsWith("/u/") -> {
                 val token = path.removePrefix("/u/")
-                val t = valid(token) ?: return respond(out, 410, "application/json", """{"ok":false,"error":"expired"}""")
+                val t = valid(token)?.takeIf { it.stage in PHOTO_STAGES } ?: return respond(out, 410, "application/json", """{"ok":false,"error":"expired"}""")
                 val length = headers["content-length"]?.toIntOrNull() ?: return respond(out, 411, "text/plain", "length required")
                 if (length <= 0 || length > MAX_BYTES) return respond(out, 413, "text/plain", "too large")
-                val bytes = readFully(input, length) ?: return respond(out, 400, "text/plain", "short body")
+                onIncoming(true)
+                val bytes = readFully(input, length) ?: return onIncoming(false).also { respond(out, 400, "text/plain", "short body") }
                 // JPEG starts with FF D8; anything else is refused.
                 if (bytes.size < 3 || bytes[0] != 0xFF.toByte() || bytes[1] != 0xD8.toByte()) {
+                    onIncoming(false)
                     return respond(out, 415, "text/plain", "jpeg only")
                 }
                 tokens.remove(token)
                 dir.mkdirs()
-                val f = File(dir, "puck_${System.currentTimeMillis()}_${t.stage}.jpg")
+                val f = File(dir, "${if (t.stage == "bag") "bag" else "puck"}_${System.currentTimeMillis()}_${t.stage}.jpg")
                 f.writeBytes(bytes)
+                report(token, JSONObject().put("state", "analysing"))
                 respond(out, 200, "application/json", """{"ok":true}""")
-                onPhoto(t.stage, f)
+                onPhoto(token, t.stage, f)
             }
             method == "GET" && path == "/favicon.ico" -> respond(out, 404, "text/plain", "")
             else -> respond(out, 404, "text/plain", "not found")
@@ -221,152 +243,50 @@ class PuckServer(
         return buf
     }
 
-    private fun respond(out: OutputStream, code: Int, type: String, body: String) {
-        val bytes = body.toByteArray(Charsets.UTF_8)
+    private fun respond(out: OutputStream, code: Int, type: String, body: String) =
+        respondBytes(out, code, type, body.toByteArray(Charsets.UTF_8))
+
+    private fun respondBytes(out: OutputStream, code: Int, type: String, bytes: ByteArray, cache: String = "no-store") {
         val status = when (code) { 200 -> "OK"; 404 -> "Not Found"; 410 -> "Gone"; else -> "Error" }
         out.write(
             ("HTTP/1.1 $code $status\r\nContent-Type: $type\r\nContent-Length: ${bytes.size}\r\n" +
-                "Cache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray(),
+                "Cache-Control: $cache\r\nConnection: close\r\n\r\n").toByteArray(),
         )
         out.write(bytes)
         out.flush()
     }
 
-    /** The upload page, localized to active language, styled like the app (dark graphite, amber). */
-    private fun page(token: String?, stage: String?): String {
-        val it = langProvider() == "it"
-        val title = when (stage) {
-            "before" -> if (it) "Puck prima dell'erogazione" else "Puck before brewing"
-            "after" -> if (it) "Puck dopo l'erogazione" else "Puck after brewing"
-            else -> if (it) "Codice scaduto" else "Code expired"
-        }
-        val expiredMsg = if (it) "Questo QR è già stato usato o è scaduto. Generane uno nuovo sul telefono del dock."
-        else "This QR code was already used or expired. Generate a new one on the dock screen."
-        val hintMsg = if (it) "Inquadra il portafiltro dall'alto, tutto il bordo nella foto, luce senza riflessi."
-        else "Frame the portafilter from straight above, full basket rim in view, even lighting without glare."
-        val btnText = if (it) "Scatta la foto" else "Take photo"
-        val prepMsg = if (it) "Preparo la foto…" else "Preparing photo…"
-        val sendMsg = if (it) "Invio al dock…" else "Sending to dock…"
-        val doneMsg = if (it) "Inviata ✓ Puoi chiudere questa pagina." else "Sent ✓ You can close this page."
-        val rejMsg = if (it) "Il dock ha rifiutato la foto (" else "Dock rejected the photo ("
-        val rejTail = if (it) "). Genera un nuovo QR." else "). Generate a new QR."
-        val errMsg = if (it) "Non raggiungo il dock: stessa rete Wi-Fi?" else "Cannot reach dock: same Wi-Fi network?"
-        val body = if (token == null) {
-            "<p class=s>$expiredMsg</p>"
-        } else {
-            """
-<p class=s>$hintMsg</p>
-<label class=cta id=pick>$btnText<input id=f type=file accept="image/*" capture="environment" hidden></label>
-<p id=st class=s></p>
-<script>
-const f=document.getElementById('f'),st=document.getElementById('st'),pick=document.getElementById('pick');
-f.onchange=async()=>{const file=f.files[0];if(!file)return;st.textContent='$prepMsg';
- const img=await createImageBitmap(file);const k=Math.min(1,1600/Math.max(img.width,img.height));
- const c=document.createElement('canvas');c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);
- c.getContext('2d').drawImage(img,0,0,c.width,c.height);
- const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.85));st.textContent='$sendMsg';
- try{const r=await fetch('/u/$token',{method:'POST',headers:{'Content-Type':'image/jpeg'},body:blob});
-  if(r.ok){st.textContent='$doneMsg';pick.style.display='none';}
-  else st.textContent='$rejMsg'+r.status+'$rejTail';}
- catch(e){st.textContent='$errMsg';}};
-</script>"""
-        }
-        val htmlLang = if (it) "it" else "en"
-        return """<!doctype html><html lang=$htmlLang><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>Luxe · $title</title><style>
-body{margin:0;min-height:100vh;background:#15181b;color:#f1e9de;font:16px/1.5 system-ui,sans-serif;display:flex;align-items:center;justify-content:center}
-main{max-width:420px;padding:24px}h1{font-size:28px;line-height:1.15;margin:0 0 12px;letter-spacing:-.02em}
-.l{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:#8d867d}.s{color:#b9b1a6}
-.cta{display:block;margin:28px 0 12px;padding:18px;border-radius:32px;background:#e8b26a;color:#1b1410;font-weight:700;text-align:center;font-size:18px}
-</style></head><body><main><div class=l>Luxe · dock</div><h1>$title</h1>$body</main></body></html>"""
+        /**
+     * The companion page: one web build (web/companion.html, the same design system as the web app) bundled in
+     * the APK's assets; [cfg] tells it what to show (puck stage, key, clips, expired, or the reachability page).
+     */
+    private fun companion(out: OutputStream, code: Int, cfg: JSONObject) {
+        val html = asset("$ASSET_DIR/companion.html")?.toString(Charsets.UTF_8)
+            ?: return respond(out, code, "text/plain", "Luxe companion page missing from this build")
+        cfg.put("lang", langProvider())
+        // "</" inside an inline script would end it: the JSON never needs a raw one.
+        val json = cfg.toString().replace("</", "<\\/")
+        respond(out, code, HTML, html.replace(CFG_PLACEHOLDER, json))
     }
 
-    /** Companion webpage to paste a Gemini API key from a pocket phone over local Wi-Fi. */
-    private fun keyPage(token: String?): String {
-        val it = langProvider() == "it"
-        val title = if (it) "Chiave API Gemini" else "Gemini API key"
-        val expiredMsg = if (it) "Questo QR è già stato usato o è scaduto. Riapri le Impostazioni sul dock."
-        else "This QR code was already used or expired. Re-open Settings on the dock."
-        val hintMsg = if (it) "Incolla qui la tua chiave gratuita di <a href='https://aistudio.google.com/apikey' target=_blank style='color:#e8b26a'>Google AI Studio</a> e inviala al dock sulla Wi-Fi locale."
-        else "Paste your free <a href='https://aistudio.google.com/apikey' target=_blank style='color:#e8b26a'>Google AI Studio</a> API key and send it to the dock over local Wi-Fi."
-        val ph = if (it) "AIzaSy…" else "AIzaSy…"
-        val btn = if (it) "Invia al dock" else "Send to dock"
-        val sending = if (it) "Invio al dock…" else "Sending to dock…"
-        val done = if (it) "Chiave salvata sul dock ✓ Puoi chiudere questa pagina." else "Key saved on dock ✓ You can close this page."
-        val bad = if (it) "Chiave troppo corta o QR scaduto." else "Key too short or QR expired."
-        val netErr = if (it) "Non raggiungo il dock: stessa rete Wi-Fi?" else "Cannot reach dock: same Wi-Fi network?"
-        val body = if (token == null) {
-            "<p class=s>$expiredMsg</p>"
-        } else {
-            """
-<p class=s>$hintMsg</p>
-<input id=k type=text autocomplete=off autocapitalize=off spellcheck=false placeholder="$ph"
- style="width:100%;box-sizing:border-box;margin-top:16px;padding:14px 16px;border-radius:14px;border:1px solid #3a3e44;background:#1e2226;color:#f1e9de;font:16px monospace">
-<button class=cta id=go style="width:100%;border:0;cursor:pointer">$btn</button>
-<p id=st class=s></p>
-<script>
-const k=document.getElementById('k'),st=document.getElementById('st'),go=document.getElementById('go');
-go.onclick=async()=>{const v=k.value.trim();if(v.length<10){st.textContent='$bad';return;}
- st.textContent='$sending';
- try{const r=await fetch('/k/$token',{method:'POST',headers:{'Content-Type':'text/plain'},body:v});
-  if(r.ok){st.textContent='$done';go.style.display='none';k.disabled=true;}
-  else st.textContent='$bad ('+r.status+')';}
- catch(e){st.textContent='$netErr';}};
-</script>"""
+    /** Files of the companion build (`/a/...`): scripts, styles, fonts, all content-hashed, so cached for long. */
+    private fun serveAsset(out: OutputStream, path: String) {
+        if (!ASSET_PATH.matches(path) || ".." in path) return respond(out, 404, "text/plain", "not found")
+        val bytes = asset("$ASSET_DIR/$path") ?: return respond(out, 404, "text/plain", "not found")
+        val type = when (path.substringAfterLast('.')) {
+            "js" -> "text/javascript; charset=utf-8"
+            "css" -> "text/css; charset=utf-8"
+            "ttf" -> "font/ttf"
+            "svg" -> "image/svg+xml"
+            "png" -> "image/png"
+            else -> "application/octet-stream"
         }
-        val htmlLang = if (it) "it" else "en"
-        return """<!doctype html><html lang=$htmlLang><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>Luxe · $title</title><style>
-body{margin:0;min-height:100vh;background:#15181b;color:#f1e9de;font:16px/1.5 system-ui,sans-serif;display:flex;align-items:center;justify-content:center}
-main{max-width:420px;width:100%;padding:24px;box-sizing:border-box}h1{font-size:28px;line-height:1.15;margin:0 0 12px;letter-spacing:-.02em}
-.l{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:#8d867d}.s{color:#b9b1a6}
-.cta{display:block;margin:20px 0 12px;padding:16px;border-radius:32px;background:#e8b26a;color:#1b1410;font-weight:700;text-align:center;font-size:18px}
-</style></head><body><main><div class=l>Luxe · dock</div><h1>$title</h1>$body</main></body></html>"""
-    }
-
-    /** Browser upload page for pushing local .mp4 / .jpg clips to the dock over Wi-Fi. */
-    private fun clipsPage(token: String?, model: String): String {
-        val it = langProvider() == "it"
-        val title = if (it) "Clip video (${model.uppercase()})" else "Step video clips (${model.uppercase()})"
-        val expiredMsg = if (it) "Sessione scaduta. Riapri Impostazioni → Macchina sul dock."
-        else "Session expired. Re-open Settings → Machine on the dock."
-        val hintMsg = if (it) "Seleziona tutti i file <code>.mp4</code> e <code>.jpg</code> generati da <code>build_clips.py</code>, oppure usa <code>--push</code> da terminale."
-        else "Select all <code>.mp4</code> and <code>.jpg</code> files generated by <code>build_clips.py</code>, or push directly with <code>--push</code> from your terminal."
-        val btn = if (it) "Seleziona file .mp4 / .jpg" else "Choose .mp4 / .jpg files"
-        val copyBtn = if (it) "Copia comando Mac/PC" else "Copy Mac/PC command"
-        val copiedMsg = if (it) "Comando copiato ✓" else "Command copied ✓"
-        val doneMsg = if (it) " caricati sul dock ✓ (salvati anche dopo futuri aggiornamenti)" else " uploaded to dock ✓ (persisted across future updates)"
-        val body = if (token == null) {
-            "<p class=s>$expiredMsg</p>"
-        } else {
-            """
-<p class=s>$hintMsg</p>
-<label class=cta id=pick>$btn<input id=f type=file accept=".mp4,.jpg,video/mp4,image/jpeg" multiple hidden></label>
-<button id=cp style="width:100%;padding:12px;border-radius:16px;border:1px solid #3a3e44;background:#1e2226;color:#e8b26a;font:600 15px system-ui,sans-serif;cursor:pointer">$copyBtn</button>
-<p id=st class=s></p>
-<script>
-const f=document.getElementById('f'),st=document.getElementById('st'),cp=document.getElementById('cp');
-cp.onclick=async()=>{const cmd='python3 tools/setup-video/build_clips.py --model $model --download --push '+location.href;
- try{await navigator.clipboard.writeText(cmd);st.textContent='$copiedMsg';}catch(e){st.textContent=cmd;}};
-f.onchange=async()=>{const list=[...f.files];if(!list.length)return;let ok=0;
- for(let i=0;i<list.length;i++){const file=list[i];st.textContent=(i+1)+'/'+list.length+' · '+file.name+'…';
-  try{const r=await fetch('/c/$token?file='+encodeURIComponent(file.name),{method:'POST',body:file});if(r.ok)ok++;}catch(e){}}
- st.textContent=ok+'/'+list.length+'$doneMsg';};
-</script>"""
-        }
-        val htmlLang = if (it) "it" else "en"
-        return """<!doctype html><html lang=$htmlLang><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>Luxe · $title</title><style>
-body{margin:0;min-height:100vh;background:#15181b;color:#f1e9de;font:16px/1.5 system-ui,sans-serif;display:flex;align-items:center;justify-content:center}
-main{max-width:460px;width:100%;padding:24px;box-sizing:border-box}h1{font-size:26px;line-height:1.15;margin:0 0 12px}
-.l{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:#8d867d}.s{color:#b9b1a6}
-code{background:#23272c;padding:2px 6px;border-radius:6px;font-size:14px;color:#e8b26a}
-.cta{display:block;margin:20px 0 12px;padding:16px;border-radius:32px;background:#e8b26a;color:#1b1410;font-weight:700;text-align:center;font-size:18px;cursor:pointer}
-</style></head><body><main><div class=l>Luxe · dock</div><h1>$title</h1>$body</main></body></html>"""
+        respondBytes(out, 200, type, bytes, cache = "public, max-age=31536000, immutable")
     }
 
     companion object {
         const val PORT = 8765
+        private val PHOTO_STAGES = setOf("before", "after", "bag")
         private const val STAGE_KEY = "key"
         private const val STAGE_CLIPS = "clips:"
         private val CLIP_NAME = Regex("""^[a-z0-9_]+\.(mp4|jpg)$""")
@@ -374,6 +294,11 @@ code{background:#23272c;padding:2px 6px;border-radius:6px;font-size:14px;color:#
         private const val MAX_BYTES = 8 * 1024 * 1024
         private const val MAX_CLIP_BYTES = 12 * 1024 * 1024
         private const val TOKEN_TTL_MS = 15 * 60_000L
+        /** The page shrinks a photo to this many pixels on its long side before sending it. */
+        private const val MAX_PX = 1600
+        private const val ASSET_DIR = "companion"
+        private const val CFG_PLACEHOLDER = "\"__LUXE_CFG__\""
+        private val ASSET_PATH = Regex("""^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$""")
 
         fun lanAddress(): String? = runCatching {
             NetworkInterface.getNetworkInterfaces().toList()

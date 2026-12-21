@@ -80,6 +80,11 @@ android {
         // Robolectric screenshot tests (SetupScreenShots) need the app's resources and fonts.
         unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
+            // -Pwebdata rewrites web/src/gen/machine.json (WebDataExport) instead of checking it.
+            if (project.hasProperty("webdata")) {
+                test.systemProperty("luxe.webdata", "1")
+                test.outputs.upToDateWhen { false }
+            }
             if (project.hasProperty("shots")) {
                 test.systemProperty("luxe.shots", layout.buildDirectory.dir("shots").get().asFile.path)
                 // -Pscreens=beans,care renders only those screens of AllScreensShots.

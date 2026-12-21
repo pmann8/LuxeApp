@@ -18,8 +18,10 @@ import com.luxe.companion.data.machine.MachineFacts
 object BrewPrefs {
     fun scope(bean: BeanEntity?): String = bean?.id?.toString() ?: "none"
 
-    fun mineKey(scope: String, drinkId: String) = "grind.mine.$scope.$drinkId"
-    fun recKey(scope: String, drinkId: String) = "grind.rec.$scope.$drinkId"
+    private fun suffix(scale: Int): String = if (scale == MachineFacts.GRIND_COARSEST) "" else "@$scale"
+
+    fun mineKey(scope: String, drinkId: String, scale: Int = MachineFacts.GRIND_COARSEST) = "grind.mine.$scope.$drinkId${suffix(scale)}"
+    fun recKey(scope: String, drinkId: String, scale: Int = MachineFacts.GRIND_COARSEST) = "grind.rec.$scope.$drinkId${suffix(scale)}"
     fun tempKey(scope: String) = "temp.$scope"
 
     /** When the current bag went into the hopper (epoch millis): settling shots count from here. */
@@ -35,11 +37,17 @@ object BrewPrefs {
     /** The manual: a new bean or a refill can take 2–3 brews before the recommendation settles. */
     const val SETTLING_SHOTS = 3
 
-    fun mine(s: Map<String, String>, scope: String, drinkId: String): Int? =
-        s[mineKey(scope, drinkId)]?.toIntOrNull() ?: s["grind.used.$drinkId"]?.toIntOrNull()
+    fun mine(s: Map<String, String>, scope: String, drinkId: String, scale: Int = MachineFacts.GRIND_COARSEST): Int? {
+        val raw = s[mineKey(scope, drinkId, scale)]?.toIntOrNull()
+            ?: if (scale == MachineFacts.GRIND_COARSEST) s["grind.used.$drinkId"]?.toIntOrNull() else null
+        return raw?.takeIf { it in MachineFacts.GRIND_FINEST..scale }
+    }
 
-    fun rec(s: Map<String, String>, scope: String, drinkId: String): Int? =
-        s[recKey(scope, drinkId)]?.toIntOrNull() ?: s["grind.rec.$drinkId"]?.toIntOrNull()
+    fun rec(s: Map<String, String>, scope: String, drinkId: String, scale: Int = MachineFacts.GRIND_COARSEST): Int? {
+        val raw = s[recKey(scope, drinkId, scale)]?.toIntOrNull()
+            ?: if (scale == MachineFacts.GRIND_COARSEST) s["grind.rec.$drinkId"]?.toIntOrNull() else null
+        return raw?.takeIf { it in MachineFacts.GRIND_FINEST..scale }
+    }
 
     fun temp(s: Map<String, String>, scope: String): BrewTemp = BrewTemp.of(s[tempKey(scope)] ?: s["h06"])
 
@@ -52,5 +60,5 @@ object BrewPrefs {
     }
 
     /** Known-good settings per bean and drink, saved when a shot is rated balanced: "grind|dots|temp". */
-    fun goodKey(scope: String, drinkId: String) = "good.$scope.$drinkId"
+    fun goodKey(scope: String, drinkId: String, scale: Int = MachineFacts.GRIND_COARSEST) = "good.$scope.$drinkId${suffix(scale)}"
 }

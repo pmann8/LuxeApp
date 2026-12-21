@@ -20,6 +20,7 @@ import com.luxe.companion.data.Level
 import com.luxe.companion.data.PuckIssue
 import com.luxe.companion.data.db.PuckEntity
 import com.luxe.companion.ui.components.BigFigure
+import com.luxe.companion.ui.components.drinkName
 import com.luxe.companion.ui.components.DayHeader
 import com.luxe.companion.ui.components.fadeBottom
 import com.luxe.companion.ui.components.DrinkGlass
@@ -75,7 +76,10 @@ import com.luxe.companion.ui.components.Txt
 import com.luxe.companion.ui.components.glass
 import com.luxe.companion.ui.components.press
 import com.luxe.companion.ui.theme.LocalAppLocale
+import com.luxe.companion.ui.theme.LocalClock24h
 import com.luxe.companion.ui.theme.LocalLuxe
+import com.luxe.companion.ui.theme.formatClockTime
+import com.luxe.companion.ui.theme.LocalMachineProfile
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -166,7 +170,7 @@ fun LogScreen(vm: LuxeViewModel, onShot: (Long) -> Unit) {
                         days.forEach { (day, dayShots) ->
                             item(key = "d$day") { DayHeader(dayLabel(day), stringResource(R.string.log_count, dayShots.size)) }
                             items(dayShots, key = { it.id }) { s ->
-                                ShotRow(s, beans.firstOrNull { it.id == s.beanId }?.name, afterPuck[s.id]) { onShot(s.id) }
+                                ShotRow(s, beans.firstOrNull { it.id == s.beanId }?.name, afterPuck[s.id], shots) { onShot(s.id) }
                             }
                         }
                     }
@@ -191,13 +195,14 @@ private fun dayLabel(d: LocalDate): String {
 @Composable
 fun whenLabel(atMillis: Long): String {
     val locale = LocalAppLocale.current
+    val use24h = LocalClock24h.current
     val t = LocalDateTime.ofInstant(Instant.ofEpochMilli(atMillis), ZoneId.systemDefault())
     val today = LocalDate.now()
-    val hm = DateTimeFormatter.ofPattern("HH:mm", locale)
+    val hm = formatClockTime(t, locale, use24h)
     return when (t.toLocalDate()) {
-        today -> stringResource(R.string.log_today, t.format(hm))
-        today.minusDays(1) -> stringResource(R.string.log_yesterday, t.format(hm))
-        else -> t.format(DateTimeFormatter.ofPattern("EEE d MMM HH:mm", locale)).replaceFirstChar { it.uppercase() }
+        today -> stringResource(R.string.log_today, hm)
+        today.minusDays(1) -> stringResource(R.string.log_yesterday, hm)
+        else -> t.format(DateTimeFormatter.ofPattern(if (use24h) "EEE d MMM HH:mm" else "EEE d MMM h:mm a", locale)).replaceFirstChar { it.uppercase() }
     }
 }
 
@@ -212,8 +217,8 @@ fun tasteLabel(t: Taste): String = stringResource(
 
 @Composable
 fun shotDrinkName(s: ShotEntity): String {
-    val drink = MachineFacts.drink(s.drinkId)?.let { stringResource(it.nameRes) } ?: s.drinkId
-    val recipe = MachineFacts.drink(s.recipeId)?.let { stringResource(it.nameRes) }
+    val drink = MachineFacts.drink(s.drinkId)?.let { drinkName(it) } ?: s.drinkId
+    val recipe = MachineFacts.drink(s.recipeId)?.let { drinkName(it) }
     return if (recipe == null) drink else stringResource(R.string.log_for_recipe, recipe, drink)
 }
 
@@ -228,11 +233,11 @@ fun ShotTaste(taste: Taste?, modifier: Modifier = Modifier) =
  * yield, grind (amber off the recommended), and the taste chip.
  */
 @Composable
-private fun ShotRow(s: ShotEntity, beanName: String?, puck: PuckEntity?, onClick: () -> Unit) {
+private fun ShotRow(s: ShotEntity, beanName: String?, puck: PuckEntity?, history: List<ShotEntity>, onClick: () -> Unit) {
     val c = LocalLuxe.current
     val drink = MachineFacts.drink(s.drinkId)
     val recipe = MachineFacts.drink(s.recipeId)
-    val reading = remember(s) { Coach.read(s) }
+    val reading = remember(s, history.size) { Coach.read(s, history) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -250,16 +255,15 @@ private fun ShotRow(s: ShotEntity, beanName: String?, puck: PuckEntity?, onClick
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            val name = recipe?.let { stringResource(it.nameRes) } ?: drink?.let { stringResource(it.nameRes) } ?: s.drinkId
+            val name = recipe?.let { drinkName(it) } ?: drink?.let { drinkName(it) } ?: s.drinkId
             H(name, 17.sp, maxLines = 2, letterSpacing = (-0.015).em)
             val locale = LocalAppLocale.current
-            val t = LocalDateTime.ofInstant(Instant.ofEpochMilli(s.atMillis), ZoneId.systemDefault())
-                .format(DateTimeFormatter.ofPattern("HH:mm", locale))
+            val t = formatClockTime(LocalDateTime.ofInstant(Instant.ofEpochMilli(s.atMillis), ZoneId.systemDefault()), locale, LocalClock24h.current)
             val bean = beanName?.substringBefore(' ')?.takeIf { it.length >= 4 } ?: beanName
             val meta = listOfNotNull(
                 t,
                 bean,
-                recipe?.let { drink?.let { d -> stringResource(d.nameRes).lowercase(locale) } },
+                recipe?.let { drink?.let { d -> drinkName(d).lowercase(locale) } },
                 PuckIssue.of(puck?.issue)?.let { stringResource(R.string.log_puck, stringResource(puckWord(it))) },
             ).joinToString(" · ")
             Txt(meta, size = 14.sp, color = c.soft, maxLines = 2, lineHeight = 18.sp)
@@ -273,7 +277,8 @@ private fun ShotRow(s: ShotEntity, beanName: String?, puck: PuckEntity?, onClick
             else if (reading.timeEstimated) stringResource(R.string.log_extraction_est)
             else stringResource(R.string.log_extraction),
             Modifier.width(92.dp),
-            color = if (reading.time != null && reading.time != Level.OK) c.acc else c.ink,
+            // A balanced shot is never drawn as off (the taste is the verdict).
+            color = if (Taste.of(s.taste) != Taste.BALANCED && reading.time != null && reading.time != Level.OK) c.acc else c.ink,
         )
         BigFigure(
             s.yieldMl?.let { num(it) } ?: "—", if (s.yieldMl != null) "g" else "",
@@ -281,10 +286,16 @@ private fun ShotRow(s: ShotEntity, beanName: String?, puck: PuckEntity?, onClick
             Modifier.width(78.dp),
             color = if (s.yieldMl == null) c.mute else c.ink,
         )
+        val profile = LocalMachineProfile.current
         val off = s.grindRec != null && s.grindRec != s.grindUsed
+        val oldScale = s.scale != profile.grindMax
+        val grindSub = buildString {
+            append(s.grindRec?.let { stringResource(R.string.log_grind_rec, it) } ?: stringResource(R.string.log_grind_only))
+            if (oldScale) append(" · ").append(stringResource(R.string.log_grind_old_scale, s.scale))
+        }
         BigFigure(
             s.grindUsed.toString(), "",
-            s.grindRec?.let { stringResource(R.string.log_grind_rec, it) } ?: stringResource(R.string.log_grind_only),
+            grindSub,
             Modifier.width(84.dp),
             color = if (off) c.acc else c.ink,
         )
@@ -301,16 +312,17 @@ private fun ShotRow(s: ShotEntity, beanName: String?, puck: PuckEntity?, onClick
 @Composable
 private fun DriftChart(vm: LuxeViewModel, modifier: Modifier) {
     val c = LocalLuxe.current
+    val profile = LocalMachineProfile.current
     val shots by vm.shots.collectAsState()
     val bean by vm.activeBean.collectAsState()
     val settings by vm.settings.collectAsState()
-    val mine = shots.filter { it.beanId == bean?.id }.reversed() // oldest first
+    val mine = shots.filter { it.beanId == bean?.id && it.scale == profile.grindMax }.reversed() // oldest first
     val drinkId = mine.groupingBy { it.drinkId }.eachCount().maxByOrNull { it.value }?.key
     val series = mine.filter { it.drinkId == drinkId }
     val bag = bean?.let { settings[BrewPrefs.bagKey(it.id.toString())]?.toLongOrNull() }
 
     Column(modifier.glass(24.dp).padding(horizontal = 22.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        val name = drinkId?.let { MachineFacts.drink(it) }?.let { stringResource(it.nameRes) } ?: "—"
+        val name = drinkId?.let { MachineFacts.drink(it) }?.let { drinkName(it) } ?: "—"
         Row(verticalAlignment = Alignment.CenterVertically) {
             Lab(stringResource(R.string.drift_title, listOfNotNull(bean?.name, name).joinToString(" · ")), Modifier.weight(1f))
             Legend(c.acc, stringResource(R.string.drift_used), dashed = false)
@@ -324,7 +336,7 @@ private fun DriftChart(vm: LuxeViewModel, modifier: Modifier) {
         } else {
             val values = series.flatMap { listOfNotNull(it.grindUsed, it.grindRec) }
             val lo = (values.min() - 1).coerceAtLeast(MachineFacts.GRIND_FINEST)
-            val hi = (values.max() + 1).coerceAtMost(MachineFacts.GRIND_COARSEST)
+            val hi = (values.max() + 1).coerceAtMost(profile.grindMax)
             val bagLabel = stringResource(R.string.drift_new_bag)
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 Column(Modifier.width(30.dp).fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {

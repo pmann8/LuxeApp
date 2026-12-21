@@ -63,7 +63,9 @@ import com.luxe.companion.R
 import com.luxe.companion.TimerPhase
 import com.luxe.companion.data.machine.CommunityAdvice
 import com.luxe.companion.data.machine.DrinkKind
+import com.luxe.companion.ui.components.LinkAction
 import com.luxe.companion.ui.components.Cta
+import com.luxe.companion.ui.components.drinkName
 import com.luxe.companion.ui.components.EarRow
 import com.luxe.companion.ui.components.Ghost
 import com.luxe.companion.ui.components.H
@@ -137,7 +139,7 @@ fun TimerScreen(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        H(stringResource(drink.nameRes), 24.sp, Modifier.weight(1f), maxLines = 1, minSize = 18.sp)
+        H(drinkName(drink), 24.sp, Modifier.weight(1f), maxLines = 1, minSize = 18.sp)
         Tag(drink.basket?.let { stringResource(it.shortRes) } ?: "—")
         val dose = drink.doseG?.let { stringResource(R.string.value_g, num(it)) }
         val out = target?.let { stringResource(R.string.value_ml, num(it)) }
@@ -239,7 +241,7 @@ fun TimerScreen(
                 },
             ) {
                 // In a recipe the milk is still to come: back to it first, the taste can wait (it is in the log).
-                val label = if (inRecipe) stringResource(R.string.timer_back_recipe, stringResource(setup.recipe!!.nameRes)) else stringResource(R.string.rate_taste)
+                val label = if (inRecipe) stringResource(R.string.timer_back_recipe, drinkName(setup.recipe!!)) else stringResource(R.string.rate_taste)
                 val go = if (inRecipe) onRecipe!! else onTaste
                 if (done) Cta(label, Modifier.fillMaxWidth().then(Modifier.drawBehindPulseIf(true)), onClick = go)
                 else Cta(label, Modifier.fillMaxWidth(), enabled = false) {}
@@ -289,6 +291,9 @@ private fun ShotRing(vm: LuxeViewModel, timed: Boolean, ringSize: androidx.compo
     val c = LocalLuxe.current
     val phase = vm.phase
     val measurer = rememberTextMeasurer()
+    // The band on the ring: the owner's balanced shots of this coffee, else the community 25–30 s.
+    val bandLo = vm.timeBand?.start?.toFloat() ?: CommunityAdvice.SHOT_MIN_S.toFloat()
+    val bandHi = vm.timeBand?.endInclusive?.toFloat() ?: CommunityAdvice.SHOT_MAX_S.toFloat()
     val still = remember { mutableFloatStateOf(0f) }
     val glow: State<Float> = if (phase != TimerPhase.DONE) {
         rememberInfiniteTransition(label = "breathe").animateFloat(
@@ -313,8 +318,8 @@ private fun ShotRing(vm: LuxeViewModel, timed: Boolean, ringSize: androidx.compo
             val sz = Size(rr * 2, rr * 2)
             drawArc(c.track, 0f, 360f, false, tl, sz, style = Stroke(w))
             if (timed) {
-                val from = CommunityAdvice.SHOT_MIN_S / RING_SECONDS * 360f
-                val sweep = (CommunityAdvice.SHOT_MAX_S - CommunityAdvice.SHOT_MIN_S) / RING_SECONDS * 360f
+                val from = bandLo / RING_SECONDS * 360f
+                val sweep = (bandHi - bandLo) / RING_SECONDS * 360f
                 drawArc(c.band, -90f + from, sweep, false, tl, sz, style = Stroke(w))
             }
             val fr = r - 25.dp.toPx()
@@ -336,13 +341,13 @@ private fun ShotRing(vm: LuxeViewModel, timed: Boolean, ringSize: androidx.compo
             // While waiting, the face belongs to the START BREW prompt: no second labels.
             val labels = when {
                 phase == TimerPhase.READY -> emptyList()
-                timed -> listOf(0, 10, 20, CommunityAdvice.SHOT_MIN_S, CommunityAdvice.SHOT_MAX_S)
+                timed -> listOf(0, 10, 20, 30).filter { abs(it - bandLo) >= 4 && abs(it - bandHi) >= 4 } + listOf(Math.round(bandLo), Math.round(bandHi))
                 else -> listOf(0, 10, 20, 30)
             }
             for (s in labels) {
                 val a = Math.toRadians((s / RING_SECONDS * 360f - 90f).toDouble())
                 val lr = fr - 25.dp.toPx()
-                val layout = measurer.measure(s.toString(), labelStyle.copy(color = if (timed && s >= CommunityAdvice.SHOT_MIN_S) c.acc else c.mute))
+                val layout = measurer.measure(s.toString(), labelStyle.copy(color = if (timed && (s == Math.round(bandLo) || s == Math.round(bandHi))) c.acc else c.mute))
                 drawText(
                     layout,
                     topLeft = Offset(
@@ -417,6 +422,7 @@ private fun ShotRing(vm: LuxeViewModel, timed: Boolean, ringSize: androidx.compo
                     when {
                         main != null -> R.string.seconds_main
                         estimate -> R.string.seconds_est
+                        vm.americanoWater && phase == TimerPhase.RUNNING -> R.string.seconds
                         vm.heard && phase == TimerPhase.RUNNING -> R.string.seconds_pre
                         else -> R.string.seconds
                     },
@@ -435,6 +441,7 @@ private fun ShotRing(vm: LuxeViewModel, timed: Boolean, ringSize: androidx.compo
                 TimerPhase.READY -> stringResource(R.string.timer_ready)
                 TimerPhase.RUNNING -> stringResource(
                     when {
+                        vm.americanoWater -> R.string.timer_water
                         vm.heard && main == null -> R.string.timer_pre
                         vm.heard || vm.pumpOn -> R.string.timer_main
                         else -> R.string.timer_wait_stop
@@ -476,17 +483,28 @@ private fun WindowLine(vm: LuxeViewModel, timed: Boolean) {
         return
     }
     val main = vm.mainStartS?.let { vm.elapsedS - it } ?: (vm.elapsedS - Coach.PRE_INFUSION_S)
+    // The owner's balanced shots of this coffee, once there are two; else the community window.
+    val band = vm.timeBand
+    val lo = band?.start ?: CommunityAdvice.SHOT_MIN_S.toDouble()
+    val hi = band?.endInclusive ?: CommunityAdvice.SHOT_MAX_S.toDouble()
     val verdict = when {
-        main < CommunityAdvice.SHOT_MIN_S -> R.string.timer_window_under
-        main > CommunityAdvice.SHOT_MAX_S -> R.string.timer_window_over
+        main < lo -> R.string.timer_window_under
+        main > hi -> R.string.timer_window_over
         else -> R.string.timer_window_in
     }
     Row(Modifier.height(34.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(18.dp, 6.dp).clip(RoundedCornerShape(3.dp)).background(c.band))
         Txt(
             buildAnnotatedString {
-                append(stringResource(R.string.timer_window, CommunityAdvice.SHOT_MIN_S, CommunityAdvice.SHOT_MAX_S) + " · ")
-                withStyle(SpanStyle(color = if (verdict == R.string.timer_window_in) c.ink else c.acc, fontWeight = FontWeight.Bold)) {
+                append(
+                    when {
+                        band == null -> stringResource(R.string.timer_window, CommunityAdvice.SHOT_MIN_S, CommunityAdvice.SHOT_MAX_S)
+                        vm.timeBandPersonal -> stringResource(R.string.timer_window_mine, num(Math.round(lo * 2) / 2.0), num(Math.round(hi * 2) / 2.0))
+                        else -> stringResource(R.string.timer_window_expected, num(vm.usualYieldG ?: 0.0), num(Math.round(lo * 2) / 2.0), num(Math.round(hi * 2) / 2.0))
+                    } + " · ",
+                )
+                // A time outside the band is information, not a fault: the taste decides.
+                withStyle(SpanStyle(color = c.ink, fontWeight = FontWeight.Bold)) {
                     append(stringResource(verdict))
                 }
             },
@@ -559,7 +577,26 @@ private fun YieldCard(vm: LuxeViewModel, target: Double?, usual: Double?, modifi
                         abs(diff) < 0.01 -> stringResource(R.string.yield_on_target, num(ref))
                         else -> stringResource(R.string.yield_diff, signed, num(ref))
                     }
-                    Txt(text, Modifier.fillMaxWidth(), size = 14.sp, lineHeight = 18.sp, color = c.soft, align = TextAlign.Center)
+                    // The weighed dose (portafilter tared empty, weighed after grinding) turns the yield into a ratio.
+                    if (vm.doseTouched) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            RoundButton("−", stringResource(R.string.dose_less)) { vm.nudgeDose(-0.1) }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+                                Txt(stringResource(R.string.dose_label), Modifier.padding(bottom = 2.dp), size = 14.sp, color = c.mute)
+                                H(num(vm.doseG), 20.sp, tabular = true, maxLines = 1)
+                                Txt(stringResource(R.string.g), Modifier.padding(bottom = 2.dp), size = 14.sp, color = c.mute)
+                            }
+                            RoundButton("+", stringResource(R.string.dose_more)) { vm.nudgeDose(0.1) }
+                        }
+                        val ratio = if (vm.doseG > 0) String.format(LocalAppLocale.current, "%.1f", vm.yieldMl / vm.doseG) else "—"
+                        Txt(
+                            stringResource(R.string.dose_ratio, num(vm.doseG), num(vm.yieldMl), ratio),
+                            Modifier.fillMaxWidth(), size = 14.sp, lineHeight = 18.sp, color = c.soft, align = TextAlign.Center,
+                        )
+                    } else {
+                        Txt(text, Modifier.fillMaxWidth(), size = 14.sp, lineHeight = 18.sp, color = c.soft, align = TextAlign.Center)
+                        LinkAction(stringResource(R.string.dose_add), Modifier.align(Alignment.CenterHorizontally)) { vm.touchDose() }
+                    }
                 }
             }
         }

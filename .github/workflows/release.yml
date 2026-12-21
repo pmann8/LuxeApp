@@ -104,6 +104,18 @@ jobs:
             exit 1
           fi
 
+      - name: Check permissions
+        # Play Protect blocks a sideloaded app that can install APKs as "harmful" (issue #20).
+        # The dock self-updates as device owner, which needs none of these.
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          "$AAPT2" dump permissions "$APK"
+          if "$AAPT2" dump permissions "$APK" | grep -E 'REQUEST_INSTALL_PACKAGES|REQUEST_DELETE_PACKAGES|UPDATE_PACKAGES_WITHOUT_USER_ACTION|INSTALL_PACKAGES'; then
+            echo "::error::The APK declares an install permission (above). Play Protect flags that as harmful: remove it."
+            exit 1
+          fi
+
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

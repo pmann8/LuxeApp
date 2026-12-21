@@ -1,6 +1,8 @@
 #!/bin/sh
-# Copy the pump and grinder recordings (WAV + marks JSON) from the dock phone to tools/dock/audio/.
+# Copy the pump and grinder recordings (WAV + marks JSON + motion CSV) from the dock phone to tools/dock/audio/.
 # shot_*: a timer visit with a Start tap. grind_*: a grind step where the grinder was heard or Next tapped.
+# froth_*: a froth step. *.motion.csv: accelerometer, gyroscope, compass, proximity and battery temperature
+# logged next to the audio (only while "Save WAV and sensor debug clips" is on); plot with plot_motion.py.
 set -e
 OUT="$(dirname "$0")/audio"
 mkdir -p "$OUT"

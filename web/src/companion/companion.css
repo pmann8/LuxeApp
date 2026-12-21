@@ -1,0 +1,75 @@
+/* The companion page on the pocket phone: portrait, one column, one Cta pinned at the bottom (same tokens as the app). */
+.cmp { min-height: 100dvh; max-width: 480px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px;
+  padding: calc(env(safe-area-inset-top) + 20px) 18px calc(env(safe-area-inset-bottom) + 18px); }
+.cmp-top { display: flex; align-items: center; gap: 10px; }
+.cmp-mark { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: #15181b;
+  background: conic-gradient(from 200deg,#f6f7f8,#8b9197,#eceef0,#6c7278,#e2e5e8,#9299a0,#f6f7f8); box-shadow: var(--steel-sh); }
+.cmp .title { font-size: 28px; }
+.cmp-body { flex: 1; display: flex; flex-direction: column; gap: 14px; }
+.cmp-action { position: sticky; bottom: calc(env(safe-area-inset-bottom) + 12px); padding-top: 8px; }
+.cmp-action .backnext { margin: 0; padding: 0; }
+.cmp-action .cta-ring .core { font-size: 18px; min-height: 58px; }
+
+/* Puck: framing guide, tips, the round photo with its ring. */
+.cmp-frame { width: min(78vw, 40dvh, 340px); align-self: center; margin: 4px 0; }
+.cmp-frame .corner { fill: none; stroke: var(--acc); stroke-width: 3; stroke-linecap: round; }
+.cmp-frame .rim { fill: none; stroke: var(--edge); stroke-width: 6; }
+.cmp-frame .puck { fill: #3a2615; }
+.light .cmp-frame .puck { fill: #6b4a2d; }
+.cmp-frame .puck-sheen { fill: none; stroke: rgba(255,255,255,.08); stroke-width: 18; }
+.cmp-frame .dot { fill: var(--acc); animation: bfill 2.2s ease-in-out infinite; }
+.cmp-tips { gap: 12px; }
+.cmp-tip { display: flex; align-items: center; gap: 12px; font-size: 16px; }
+.cmp-tip-ic { width: 36px; height: 36px; flex-shrink: 0; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.07); color: var(--acc); border: 1px solid var(--glass-bd); }
+.light .cmp-tip-ic { background: rgba(255,255,255,.7); }
+.cmp-tips .cmp-tip:first-child .cmp-tip-ic svg { transform: rotate(90deg); }
+
+.cmp-photo { position: relative; width: min(86vw, 48dvh, 400px); aspect-ratio: 1; align-self: center; margin: 6px 0; }
+.cmp-photo img { position: absolute; inset: 8px; width: calc(100% - 16px); height: calc(100% - 16px); object-fit: cover; border-radius: 50%; box-shadow: var(--face-sh); }
+.cmp-photo svg { position: absolute; inset: 0; transform: rotate(-90deg); }
+.cmp-photo .track { fill: none; stroke: var(--track); stroke-width: 3; }
+.cmp-photo .arc { fill: none; stroke: var(--fill); stroke-width: 3; stroke-linecap: round; transition: stroke-dasharray .2s; }
+.cmp-photo.busy::after { content: ''; position: absolute; inset: 0; border-radius: 50%; animation: breathe 2.6s ease-in-out infinite; }
+.cmp-wait { text-align: center; display: flex; flex-direction: column; gap: 6px; }
+
+.cmp-verdict { gap: 10px; }
+.cmp-verdict .row { justify-content: space-between; }
+.cmp-issue { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 16px 0 8px; border-radius: 20px; background: rgba(255,255,255,.07); border: 1px solid var(--glass-bd); font-weight: 700; font-size: 15px; }
+.cmp-issue i { width: 22px; height: 22px; border-radius: 50%; background: var(--mute); }
+.cmp-issue.off { color: var(--acc); border-color: var(--acc); }
+.cmp-issue.off i { background: var(--fill); }
+.cmp-check { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; color: var(--soft); }
+.cmp-check-ic { width: 24px; height: 24px; flex-shrink: 0; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 14px; }
+.cmp-check.ok .cmp-check-ic { color: var(--mute); border: 1px solid var(--edge); }
+.cmp-check.warn .cmp-check-ic { background: var(--fill); color: var(--on-fill); }
+.cmp-check.warn { color: var(--ink); }
+
+/* Key: numbered steps, the field, the result seal. */
+.cmp-steps { gap: 12px; }
+.cmp-step { display: flex; align-items: center; gap: 12px; font-size: 16px; }
+a.ghost-btn { text-decoration: none; }
+.cmp-field { width: 100%; min-height: 58px; border-radius: 18px; padding: 0 18px; font: 600 17px ui-monospace, 'SF Mono', Menlo, monospace; color: var(--ink); outline: none; }
+.cmp-field:focus { border-color: var(--acc); }
+.cmp-field::placeholder { color: var(--mute); }
+.cmp-seal { width: 104px; height: 104px; border-radius: 50%; align-self: center; display: grid; place-items: center; margin: 18px 0 6px;
+  font: 800 44px 'Plus Jakarta Sans', system-ui, sans-serif; background: var(--face); box-shadow: var(--face-sh), 0 0 0 2px var(--edge); color: var(--mute); }
+.cmp-seal.ok { color: var(--acc); box-shadow: var(--face-sh), 0 0 0 2px var(--acc), 0 0 30px var(--fill-sh); }
+.cmp-seal.bad { color: var(--acc); }
+.cmp-seal.busy { color: var(--acc); animation: breathe 2.6s ease-in-out infinite; }
+
+/* Clips: per-file progress, the terminal command. */
+.cmp-files { gap: 10px; max-height: 46dvh; overflow: auto; }
+.cmp-file { display: grid; grid-template-columns: 1fr 70px 22px; align-items: center; gap: 10px; font-size: 14px; }
+.cmp-file .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+.cmp-file .bar { height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.cmp-file .bar i { display: block; height: 100%; background: var(--fill); border-radius: 3px; }
+.cmp-file.ok .name { color: var(--ink); }
+.cmp-file .mark { color: var(--acc); font-weight: 800; display: grid; place-items: center; }
+.cmp-cmd { display: block; padding: 12px 14px; border-radius: 14px; background: rgba(0,0,0,.25); color: var(--acc); font: 13px/1.5 ui-monospace, 'SF Mono', Menlo, monospace; word-break: break-all; user-select: all; }
+.light .cmp-cmd { background: rgba(20,23,26,.06); }
+.amber-text { color: var(--acc); }
+
+/* Home: what the dock can send here. */
+.cmp-list { gap: 14px; }
+.cmp-row { display: flex; gap: 12px; align-items: center; }
+.cmp-row .name { font-weight: 700; font-size: 17px; }

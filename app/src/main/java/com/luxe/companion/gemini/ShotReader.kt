@@ -1,5 +1,6 @@
 package com.luxe.companion.gemini
 
+import com.luxe.companion.data.Taste
 import com.luxe.companion.data.machine.BrewTemp
 import com.luxe.companion.data.machine.MachineFacts
 import org.json.JSONArray
@@ -16,7 +17,7 @@ enum class Lever(val key: String) {
     }
 }
 
-/** One setting change, checked against the machine: grind 1–25, intensity 1–3 dots, temperature LO / M / HI. */
+/** One setting change, checked against the machine: grind 1..grindMax (25 full-size, 60 Mini), intensity 1–3 dots, temperature LO / M / HI. */
 data class Change(val lever: Lever, val to: String)
 
 data class Cause(val label: String, val warn: Boolean)
@@ -77,7 +78,7 @@ data class BeanInfo(val species: String?, val roast: String?, val origin: String
 private fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k).trim().takeIf { it.isNotEmpty() }
 
 /** The settings of the shot as brewed, to check a change against. */
-data class Current(val grind: Int, val strengthDots: Int, val temp: BrewTemp?)
+data class Current(val grind: Int, val strengthDots: Int, val temp: BrewTemp?, val grindMax: Int = MachineFacts.GRIND_COARSEST)
 
 /**
  * The Gemini calls behind the coach's reading: [lookup] (Google Search, once per coffee) and [read] (the shot,
@@ -106,7 +107,7 @@ object ShotReader {
         notes: <aromi dichiarati dal produttore, al massimo sei parole, oppure "unknown">
         Scrivi solo ciò che trovi nelle fonti; se il prodotto non si trova, scrivi "unknown" ovunque.
     """.trimIndent() else """
-        Search Google for the whole-bean coffee "$name". Reply in English with
+        Search Google for the whole-bean coffee "$name". Reply in ${com.luxe.companion.ui.theme.langEnglishName(lang)} with
         exactly four lines and no extra text:
         species: <e.g. "100% arabica", "80% arabica, 20% robusta", or "unknown">
         roast: <light, medium, medium-dark, dark, or "unknown">
@@ -193,7 +194,7 @@ object ShotReader {
      * Returns the checked reading, or null ([lastError] says why).
      */
     fun read(
-        prompt: String, current: Current, ruleChange: Change?, key: String, lang: String = "en",
+        prompt: String, current: Current, ruleChange: Change?, key: String, lang: String = "en", taste: Taste? = null,
         onPartial: (ShotReading) -> Unit,
     ): ShotReading? {
         val it = lang == "it"
@@ -216,7 +217,7 @@ object ShotReader {
             }
             val out = res.getOrNull()
             if (out is String) {
-                val r = runCatching { check(pieces(JSONObject(out)), current, ruleChange) }.getOrNull()
+                val r = runCatching { check(pieces(JSONObject(out)), current, ruleChange, taste) }.getOrNull()
                 if (r != null) { lastError = null; return r }
                 error = if (it) "risposta non valida" else "invalid response"
                 continue
@@ -238,20 +239,37 @@ object ShotReader {
     /**
      * The rules the app enforces on an answer: a reading is required; agreeing drops any change; disagreeing needs
      * one valid change, different from the shot's setting (and from the coach's, or it is agreement after all).
-     * Null when the answer breaks them.
+     * The taste leads (owner's log, 2026-12-15: Gemini moved the grind on a balanced shot, and went finer on one
+     * bitter shot and coarser on the next): a balanced shot is never changed, and a change must go the way the
+     * taste asks (bitter: coarser, more dots = shorter, cooler; sour: the opposite). Null when the answer breaks them.
      */
-    internal fun check(r: ShotReading, cur: Current, ruleChange: Change?): ShotReading? {
+    internal fun check(r: ShotReading, cur: Current, ruleChange: Change?, taste: Taste? = null): ShotReading? {
         if (r.agrees == null || r.reading.isNullOrBlank()) return null
         val base = r.copy(reading = r.reading.trim().take(240), causes = r.causes.filter { it.label.isNotBlank() }.take(3))
         if (r.agrees) return base.copy(change = null)
-        val ch = r.change?.let { valid(it, cur) } ?: return null
+        if (taste == Taste.BALANCED) return null
+        val ch = r.change?.let { valid(it, cur) }?.takeIf { taste == null || towardTaste(it, cur, taste) } ?: return null
         if (ruleChange != null && ch == ruleChange) return base.copy(agrees = true, change = null)
         return base.copy(change = ch)
     }
 
+    /** Whether [c] moves the way [taste] needs: bitter wants coarser, shorter (more dots) or cooler; sour the opposite. */
+    internal fun towardTaste(c: Change, cur: Current, taste: Taste): Boolean {
+        val up = when (c.lever) {
+            Lever.GRIND -> (c.to.toIntOrNull() ?: return false) > cur.grind
+            Lever.STRENGTH -> (c.to.toIntOrNull() ?: return false) > cur.strengthDots
+            Lever.TEMP -> BrewTemp.of(c.to).ordinal > (cur.temp ?: MachineFacts.BREW_TEMP_DEFAULT).ordinal
+        }
+        return when (taste) {
+            Taste.BITTER -> if (c.lever == Lever.TEMP) !up else up
+            Taste.SOUR -> if (c.lever == Lever.TEMP) up else !up
+            Taste.BALANCED -> false
+        }
+    }
+
     /** The change in the app's own terms, or null when it is not a setting this machine has or changes nothing. */
     internal fun valid(c: Change, cur: Current): Change? = when (c.lever) {
-        Lever.GRIND -> c.to.trim().toIntOrNull()?.takeIf { it in MachineFacts.GRIND_FINEST..MachineFacts.GRIND_COARSEST && it != cur.grind }
+        Lever.GRIND -> c.to.trim().toIntOrNull()?.takeIf { it in MachineFacts.GRIND_FINEST..cur.grindMax && it != cur.grind }
             ?.let { Change(Lever.GRIND, it.toString()) }
         Lever.STRENGTH -> (c.to.trim().toIntOrNull() ?: c.to.count { it == '•' }.takeIf { it > 0 })
             ?.takeIf { it in 1..3 && it != cur.strengthDots }?.let { Change(Lever.STRENGTH, it.toString()) }

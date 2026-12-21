@@ -23,8 +23,18 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** A GitHub release that carries a `luxe-<versionCode>.apk` asset. */
-data class Release(val code: Int, val name: String, val notes: String, val assetUrl: String, val size: Long)
+/**
+ * A GitHub release that carries a `luxe-<versionCode>.apk` asset. [assetUrl] is the API URL the dock
+ * downloads from; [downloadUrl] is the public link a normal phone hands to the browser.
+ */
+data class Release(
+    val code: Int,
+    val name: String,
+    val notes: String,
+    val assetUrl: String,
+    val size: Long,
+    val downloadUrl: String = "",
+)
 
 sealed interface UpdateState {
     /** No token built in (local.properties `github.token`): nothing to check against. */
@@ -32,6 +42,8 @@ sealed interface UpdateState {
     data object Idle : UpdateState
     data object Checking : UpdateState
     data class UpToDate(val atMs: Long) : UpdateState
+    /** A normal phone (not device owner): a newer build exists; "Download" opens it in the browser. */
+    data class Available(val release: Release) : UpdateState
     data class Downloading(val release: Release, val progress: Float) : UpdateState
     /** Downloaded and verified; installs by itself at the next quiet moment, or on tap. */
     data class Ready(val release: Release, val apk: File) : UpdateState
@@ -54,11 +66,19 @@ object UpdateKeys {
 }
 
 /**
- * Self-update from GitHub Releases. The release workflow (.github/workflows/release.yml) builds the
+ * Updates from GitHub Releases. The release workflow (.github/workflows/release.yml) builds the
  * APK signed with the same key and attaches it as `luxe-<versionCode>.apk`. The app checks every
- * 4 hours and on demand, downloads a newer build and installs it with PackageInstaller: as device
- * owner the install needs no confirmation. Android then restarts the app (it is the home app).
- * Automatic installs wait for the shelf (nobody using the dock, no shot running).
+ * 4 hours and on demand.
+ *
+ * - Device owner (the kiosk dock): downloads a newer build and installs it with PackageInstaller,
+ *   silently (Android waives the install permission for a device owner). Android then restarts the
+ *   app (it is the home app). Automatic installs wait for the shelf (nobody using the dock, no shot
+ *   running).
+ * - Any other phone: only says a newer build exists; "Download" opens the APK in the browser and
+ *   Android's own installer takes it from there. The app never downloads or installs an APK itself
+ *   and does not declare REQUEST_INSTALL_PACKAGES: an app that fetches and installs APKs is the
+ *   "dropper" pattern Google Play Protect blocks as harmful (issue #20). The release workflow fails
+ *   if that permission comes back.
  */
 object Updater {
     const val EVERY_MS = 4 * 60 * 60_000L
@@ -119,6 +139,11 @@ object Updater {
                     cacheDir(app).listFiles()?.forEach { it.delete() }
                     return@launch
                 }
+                if (!com.luxe.companion.kiosk.Kiosk.isOwner(app)) {
+                    cacheDir(app).listFiles()?.forEach { it.delete() } // an APK left by an older build
+                    _state.value = UpdateState.Available(r)
+                    return@launch
+                }
                 val had = previous as? UpdateState.Ready ?: (previous as? UpdateState.Failed)?.ready
                 if (had != null && had.release.code == r.code && had.apk.length() == r.size) {
                     _state.value = had
@@ -132,10 +157,19 @@ object Updater {
         }
     }
 
-    /** "Installa ora", or the quiet-moment install. */
+    /** "Download" on a normal phone: the browser fetches the APK, Android's installer opens it. */
+    fun openInBrowser(ctx: Context, release: Release) {
+        val url = release.downloadUrl.ifBlank { "https://github.com/${BuildConfig.UPDATE_REPO}/releases/latest" }
+        runCatching {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    /** "Installa ora", or the quiet-moment install. Device owner only (silent, no permission needed). */
     fun install(ctx: Context, ready: UpdateState.Ready) {
         if (job?.isActive == true) return
         val app = ctx.applicationContext
+        if (!com.luxe.companion.kiosk.Kiosk.isOwner(app)) return
         job = scope.launch {
             _state.value = UpdateState.Installing(ready.release)
             try {
@@ -211,6 +245,7 @@ object Updater {
                     notes = json.optString("body"),
                     assetUrl = a.getString("url"),
                     size = a.optLong("size"),
+                    downloadUrl = a.optString("browser_download_url"),
                 )
             }
             return null

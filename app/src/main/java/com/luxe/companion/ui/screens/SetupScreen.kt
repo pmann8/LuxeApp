@@ -144,7 +144,7 @@ private val STEPS = listOf(
 private fun accessoriesFor(profile: MachineProfile): List<Int> = buildList {
     if (profile.hasSingleBasket) add(R.string.ob_acc_single)
     add(R.string.ob_acc_double)
-    add(R.string.ob_acc_luxe)
+    if (profile.hasLuxeBasket) add(R.string.ob_acc_luxe)
     add(R.string.ob_acc_portafilter)
     if (profile.hasIntegratedTamper) {
         add(R.string.ob_acc_tamper_pro)
@@ -520,7 +520,7 @@ private fun Stage(s: SetupStep, lift: Dp) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         ) {
-            Lab(stringResource(profile.model.shortRes) + " · " + profile.model.code, color = c.acc)
+            Lab(stringResource(profile.model.shortRes) + " · " + profile.code, color = c.acc)
             Box(
                 Modifier
                     .size(104.dp)

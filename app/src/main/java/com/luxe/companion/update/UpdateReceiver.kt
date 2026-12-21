@@ -17,12 +17,6 @@ class UpdateReceiver : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED -> relaunch(ctx)
             ACTION_STATUS -> when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
                 PackageInstaller.STATUS_SUCCESS -> relaunch(ctx)
-                // Not device owner (a normal phone): Android wants a confirmation screen.
-                PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                    @Suppress("DEPRECATION")
-                    val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
-                    if (confirm != null) runCatching { ctx.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                }
                 else -> Updater.onInstallFailed(ctx, describe(status, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)))
             }
         }

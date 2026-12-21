@@ -168,3 +168,18 @@ Files: `app/src/main/java/com/luxe/companion/puck/PuckServer.kt`
 - [ ] **Align the LAN web app design with the main Luxe app:**
   - *Current:* `PuckServer.kt` serves minimal inline HTML (`system-ui`, flat `#15181b` page, plain button, unstyled `/` check page) that does not match the dock app's visual language.
   - *TODO:* Restyle all served pages (puck upload flow, `/` status page, and future `"Apri sul telefono"` recipe views) to match Luxe's real design system — synced Dark Steel / Nordic Light theme, frosted-glass surfaces, brushed-steel accents, Plus Jakarta Sans / DM Sans typography (served locally over LAN if needed), crisp camera preview, upload progress, and clean confirmation/verdict feedback.
+
+---
+
+## 10. Ninja Luxe Café Mini (`ES301` / `ES351` / `ES352`) Follow-ups
+
+Files: `docs/luxe-mini-facts.md`, `data/machine/MachineProfile.kt`, `data/machine/MachineFacts.kt`, `guide/GuidePhotos.kt`
+
+- [ ] **Verify printed Mini / Mini Plus PDF manuals (`docs/luxe-mini-facts.md`):**
+  - Confirm `1–60` grind range, regional Single/Luxe basket box contents, hidden menu `_h01`–`_h08`, jug MIN/MAX ml lines, and filter levelling rules; clear `VERIFY` markers.
+- [ ] **Add confirmed regional Mini drinks (currently deferred):**
+  - If confirmed in the official manual, add **Café Crema** (EU `ES352`, ~18 g → ~150 ml) and **Triple Espresso** (~27 g Luxe basket) to `MachineFacts.kt` and `WebDataExport`.
+- [ ] **Mini visual assets (`GuidePhotos` & clips):**
+  - Discover official SharkNinja CDN image IDs (`ES301_*`, `ES351_*`) and canonical Getting Started video URLs; capture/bundle optional step clips.
+- [ ] **Mini audio calibration (`PumpDetector` & `GrindDetector`):**
+  - Record real shots and grinds on a Mini unit to verify pre-infusion timing (hand-timed `"total − 10 s"` estimate) and tune the 60-step burr grinder acoustic threshold.

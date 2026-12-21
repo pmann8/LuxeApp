@@ -39,4 +39,37 @@ class GrindDetectorTest {
         val hum = ShortArray(8 * rate) { i -> (5000 * sin(2 * PI * 50 * i / rate) + rnd.nextInt(-60, 61)).toInt().toShort() }
         assertTrue(run(noise(3.0, 60), hum, noise(2.0, 60)).none { it.first })
     }
+
+    @Test fun aSteadyMidBandSoundIsNot() {
+        // A podcast or a voice in a loud room: steady and loud, but centred near 700 Hz, not in the burrs' treble.
+        val mid = ShortArray(6 * rate) { i -> (5000 * sin(2 * PI * 700 * i / rate) + rnd.nextInt(-60, 61)).toInt().toShort() }
+        assertTrue(run(noise(3.0, 60), mid, noise(2.0, 60)).none { it.first })
+    }
+
+    @Test fun aMissIsKeptWithItsReason() {
+        // Issue #24: a loud steady sound that fails the treble gate is logged as "dull", with no start.
+        val mid = ShortArray(6 * rate) { i -> (5000 * sin(2 * PI * 700 * i / rate) + rnd.nextInt(-60, 61)).toInt().toShort() }
+        val d = GrindDetector { _, _ -> }
+        listOf(noise(3.0, 60), mid, noise(2.0, 60)).forEach { p -> p.toList().chunked(rate / 10).forEach { c -> d.feed(c.toShortArray(), c.size) } }
+        assertEquals(1, d.misses.size)
+        val m = d.misses[0]
+        assertEquals(3.0, m.startSample / rate.toDouble(), .3)
+        assertTrue((m.reasons["dull"] ?: 0) > 40)
+        assertTrue(!m.thenOn && m.maxOver > GrindDetector.RISE_DB)
+    }
+
+    @Test fun aGrindsBuildUpIsMarkedAsThenOn() {
+        val d = GrindDetector { _, _ -> }
+        listOf(noise(3.0, 60), noise(8.0, 6000), noise(3.0, 60)).forEach { p -> p.toList().chunked(rate / 10).forEach { c -> d.feed(c.toShortArray(), c.size) } }
+        assertTrue(d.misses.all { it.thenOn })
+        assertEquals(1, d.floorsAtOn.size)
+    }
+
+    @Test fun rmsFrequencyOfATone() {
+        val f = 2500.0
+        val x = DoubleArray(rate) { 1000 * sin(2 * PI * f * it / rate) }
+        val d = (1 until rate).sumOf { (x[it] - x[it - 1]).let { v -> v * v } }
+        val e = (1 until rate).sumOf { x[it] * x[it] }
+        assertEquals(f, GrindDetector.rmsHz(d, e), 20.0)
+    }
 }

@@ -34,10 +34,30 @@ enum class PuckIssue(val key: String) {
     }
 }
 
+/** What the time was judged against. */
+enum class BandKind {
+    /** Flow (g/s) of the owner's balanced neat shots of this coffee and drink. */
+    PERSONAL_FLOW,
+    /** The cold-start flow band from the references ([Coach.REFERENCE_FLOW]), for a weighed shot. */
+    REFERENCE_FLOW,
+    /** Main-run seconds of the owner's balanced shots (shot not weighed). */
+    PERSONAL_TIME,
+    /** The community 25–30 s window (shot not weighed, no balanced shots yet). */
+    COMMUNITY,
+}
+
+/** How far the measurements back the taste. */
+enum class Confidence { HIGH, MEDIUM, LOW }
+
 /**
  * What the shot measured, judged. Time is the main extraction (the ES601EU's own ~10 s
- * pre-infusion is left out: heard by the microphone, or estimated for hand-timed shots) against
- * the community 25–30 s window.
+ * pre-infusion is left out: heard by the microphone, or estimated for hand-timed shots).
+ * The Luxe pours a volume of its own (volumetric), so seconds scale with what it pours: a weighed
+ * shot is judged on its flow (cup g per main-run second) against the owner's balanced neat shots of
+ * this coffee and drink, else the references' cold-start band (owner's log, 2026-12-15: on Doi
+ * Inthanon sour shots ran 2.2–2.3 g/s and bitter ones 1.7–2.0, while their seconds overlapped).
+ * An unweighed shot falls back to seconds: the owner's balanced ones, else the community 25–30 s.
+ * [timeBand] is that band in seconds for this cup, whichever it came from.
  *
  * Yield is weighed in grams (1 g of espresso is about 1 ml, crema weighs next to nothing). The
  * machine doses its own volume, and the owner's unit pours more than the manual's preset on every
@@ -58,10 +78,27 @@ class Reading(
     val yieldPct: Double?,
     /** Null when not judged (no reference, or over the preset with no usual yet). */
     val yield: Level?,
-)
+    /** The main-run seconds the time was judged against (null: the community window). */
+    val timeBand: ClosedFloatingPointRange<Double>? = null,
+    /** Coffee weighed in the basket after grinding, when the owner weighed it. */
+    val doseG: Double? = null,
+    /** Cup grams per main-run second, when the cup was weighed. */
+    val flowGs: Double? = null,
+    /** The flow band it was judged against (g/s). */
+    val flowBand: ClosedFloatingPointRange<Double>? = null,
+    val bandKind: BandKind = BandKind.COMMUNITY,
+) {
+    /** Yield over dose (1:N), from the weighed dose, else from the drink's nominal dose. */
+    val ratio: Double? get() = yieldG?.let { y -> (doseG ?: nominalDoseG)?.takeIf { it > 0 }?.let { y / it } }
+    var nominalDoseG: Double? = null
+        internal set
+    /** The band the time was judged against: the owner's own, else the community window. */
+    val timeLow: Double get() = timeBand?.start ?: CommunityAdvice.SHOT_MIN_S.toDouble()
+    val timeHigh: Double get() = timeBand?.endInclusive ?: CommunityAdvice.SHOT_MAX_S.toDouble()
+}
 
 /** The lever to move next. The manual's order is grind (match RECOMMENDED), strength, temperature. */
-enum class CoachStep { PUCK_PREP, MATCH_GRIND, CONFLICT, GRIND_NUDGE, STRENGTH, TEMP, DONE_ALL, KEEP }
+enum class CoachStep { PUCK_PREP, REPEAT, MATCH_GRIND, CONFLICT, GRIND_NUDGE, STRENGTH, TEMP, DONE_ALL, KEEP }
 
 /** Where the step comes from, shown as its label. */
 enum class Source { MANUAL, COMMUNITY }
@@ -88,7 +125,7 @@ enum class Reason {
 }
 
 /** Extra lines under the step, at most two shown, most useful first. */
-enum class CoachNote { PUCK_CHANNELING, PUCK_UNEVEN, PUCK_WET, PUCK_WET_SOUR, MIXED, OVER_YIELD, UNDER_YIELD, STALE, SETTLING, TIME_ESTIMATED }
+enum class CoachNote { DOSE_OFF, PUCK_CHANNELING, PUCK_UNEVEN, PUCK_WET, PUCK_WET_SOUR, MIXED, OVER_YIELD, UNDER_YIELD, STALE, SETTLING, TIME_ESTIMATED }
 
 class CoachAdvice(
     val step: CoachStep,
@@ -107,17 +144,83 @@ class CoachAdvice(
     val tempTo: BrewTemp? = null,
     /** Grind already tried on the other side (OTHER_SIDE_TRIED), for the sentence. */
     val triedGrind: Int? = null,
+    /** How far time/flow back the taste: low means they point the other way. */
+    val confidence: Confidence = Confidence.MEDIUM,
 )
 
 object Coach {
     /** The machine's own pre-infusion (1.3 s pump + ~9 s pause), measured on two shots 2026-11-12. */
     const val PRE_INFUSION_S = 10.0
+
+    /** Longest believable hand-timed main run; past it the time is not judged (shot 41, 2026-12-15: 64 s by hand, pump never heard). */
+    const val HAND_MAX_MAIN_S = 40.0
     /** Yield within ±15 % of the reference counts as on target (community). */
     private const val YIELD_TOLERANCE = .15
     /** Weighed shots of the same drink and strength needed before "the usual" exists. */
     const val USUAL_MIN_SHOTS = 3
     /** How many recent weighed shots the usual is the median of. */
     private const val USUAL_WINDOW = 8
+    /** Balanced shots of a coffee and drink needed before their times replace the community window. */
+    const val BAND_MIN_SHOTS = 2
+    /** Seconds added on each side of the balanced shots' range. */
+    const val BAND_MARGIN_S = 3.0
+    /** g/s added on each side of the balanced shots' flow range. */
+    const val FLOW_MARGIN = 0.2
+    /**
+     * Cold-start flow band (g/s of main run). Classic 36 g over ~20–24 s of flow ≈ 1.5–1.8 g/s (Clive Coffee);
+     * a Luxe double 45 g over 17–22 s from the first drips ≈ 2.0–2.6 g/s (coffeeblog.co.uk). Widened to cover both.
+     */
+    val REFERENCE_FLOW = 1.3..2.3
+    /** A weighed dose further than this from the nominal one gets a note (the grinder doses by weight). */
+    const val DOSE_TOLERANCE_G = 0.5
+
+    /** Cup grams per second of main run, when the cup was weighed and the run is long enough to mean something. */
+    fun flow(s: ShotEntity): Double? = s.yieldMl?.let { y -> mainRun(s)?.takeIf { it > 3 }?.let { y / it } }
+
+    /**
+     * Flow of the owner's balanced NEAT shots of this coffee and drink before [before] (a shot pulled for a milk
+     * recipe was tasted in milk, which hides sourness): their range widened by [FLOW_MARGIN]. Null under [BAND_MIN_SHOTS].
+     */
+    fun flowBand(history: List<ShotEntity>, beanId: Long?, drinkId: String, before: Long = Long.MAX_VALUE): ClosedFloatingPointRange<Double>? {
+        val fs = history
+            .filter { it.beanId == beanId && it.drinkId == drinkId && it.atMillis < before && it.recipeId == null && Taste.of(it.taste) == Taste.BALANCED }
+            .mapNotNull { flow(it) }
+        if (fs.size < BAND_MIN_SHOTS) return null
+        return (fs.min() - FLOW_MARGIN).coerceAtLeast(0.1)..(fs.max() + FLOW_MARGIN)
+    }
+
+    /**
+     * The main-run seconds to expect for a cup of [cupG] grams (the usual, when known) before the shot: the flow
+     * band turned into seconds, else the balanced shots' seconds, else null (the community window). For the timer.
+     */
+    fun expectedSeconds(history: List<ShotEntity>, beanId: Long?, drinkId: String, cupG: Double?): ClosedFloatingPointRange<Double>? {
+        if (MachineFacts.drink(drinkId)?.kind != DrinkKind.ESPRESSO) return null
+        if (cupG != null && cupG > 0) {
+            val f = flowBand(history, beanId, drinkId) ?: REFERENCE_FLOW
+            return cupG / f.endInclusive..cupG / f.start
+        }
+        return timeBand(history, beanId, drinkId)
+    }
+
+    /** Main extraction of an espresso: total minus the pre-infusion (heard, or the usual ~10 s). */
+    fun mainRun(s: ShotEntity): Double? = when {
+        MachineFacts.drink(s.drinkId)?.kind != DrinkKind.ESPRESSO -> null
+        s.mainStartS != null -> s.seconds - s.mainStartS
+        // Hand-timed: a main run past HAND_MAX_MAIN_S means the taps missed the shot (a volumetric single never runs that long).
+        else -> (s.seconds - PRE_INFUSION_S).takeIf { it > 3 && it <= HAND_MAX_MAIN_S }
+    }
+
+    /**
+     * The main-run times this owner tasted as balanced for [drinkId] with this coffee, before [before]:
+     * their range widened by [BAND_MARGIN_S] each side. Null with fewer than [BAND_MIN_SHOTS].
+     */
+    fun timeBand(history: List<ShotEntity>, beanId: Long?, drinkId: String, before: Long = Long.MAX_VALUE): ClosedFloatingPointRange<Double>? {
+        val ts = history
+            .filter { it.beanId == beanId && it.drinkId == drinkId && it.atMillis < before && Taste.of(it.taste) == Taste.BALANCED }
+            .mapNotNull { mainRun(it) }
+        if (ts.size < BAND_MIN_SHOTS) return null
+        return (ts.min() - BAND_MARGIN_S).coerceAtLeast(0.0)..(ts.max() + BAND_MARGIN_S)
+    }
 
     /**
      * What this machine usually pours for [drinkId] at [dots] strength: the median of the last
@@ -146,16 +249,26 @@ object Coach {
 
     /** @param history any shots (the shot itself and later ones are ignored for the usual yield). */
     fun read(s: ShotEntity, history: List<ShotEntity> = emptyList()): Reading {
-        val espresso = MachineFacts.drink(s.drinkId)?.kind == DrinkKind.ESPRESSO
-        val main = when {
-            !espresso -> null
-            s.mainStartS != null -> s.seconds - s.mainStartS
-            else -> (s.seconds - PRE_INFUSION_S).takeIf { it > 3 }
+        val main = mainRun(s)
+        val fl = flow(s)
+        val personalFlow = if (fl != null) flowBand(history, s.beanId, s.drinkId, s.atMillis) else null
+        val fBand = if (fl != null) personalFlow ?: REFERENCE_FLOW else null
+        val kind: BandKind
+        val band: ClosedFloatingPointRange<Double>?
+        if (fl != null && fBand != null && s.yieldMl != null) {
+            // Volumetric machine: judge the flow, shown as the seconds this cup would take inside the band.
+            kind = if (personalFlow != null) BandKind.PERSONAL_FLOW else BandKind.REFERENCE_FLOW
+            band = s.yieldMl / fBand.endInclusive..s.yieldMl / fBand.start
+        } else {
+            band = if (main != null) timeBand(history, s.beanId, s.drinkId, s.atMillis) else null
+            kind = if (band != null) BandKind.PERSONAL_TIME else BandKind.COMMUNITY
         }
+        val lo = band?.start ?: CommunityAdvice.SHOT_MIN_S.toDouble()
+        val hi = band?.endInclusive ?: CommunityAdvice.SHOT_MAX_S.toDouble()
         val time = main?.let {
             when {
-                it < CommunityAdvice.SHOT_MIN_S -> Level.LOW
-                it > CommunityAdvice.SHOT_MAX_S -> Level.HIGH
+                it < lo -> Level.LOW
+                it > hi -> Level.HIGH
                 else -> Level.OK
             }
         }
@@ -170,7 +283,9 @@ object Coach {
                 else -> Level.OK
             }
         }
-        return Reading(main, espresso && s.mainStartS == null && main != null, time, s.yieldMl, t, usual, pct, y)
+        val estimated = main != null && s.mainStartS == null
+        return Reading(main, estimated, time, s.yieldMl, t, usual, pct, y, band, s.doseG, fl, fBand, kind)
+            .also { it.nominalDoseG = MachineFacts.drink(s.drinkId)?.doseG }
     }
 
     /**
@@ -182,22 +297,37 @@ object Coach {
     fun advise(
         shot: ShotEntity, taste: Taste, earlier: List<ShotEntity>, settlingDone: Int?, beanDay: Int?,
         kind: DrinkKind?, recNow: Int? = null, history: List<ShotEntity> = earlier, puck: PuckIssue? = null,
+        grindMax: Int = shot.scale, clicks: Int = if (grindMax > MachineFacts.GRIND_COARSEST) 2 else 1,
     ): CoachAdvice {
         val r = read(shot, history)
         val sour = taste == Taste.SOUR
         // A channeled or unevenly tamped puck: fix the prep before reading time and taste as a grind problem.
         val prepFirst = taste != Taste.BALANCED && puck?.badPrep == true
-        // 1 = finest, 25 = coarsest. Sour wants finer (lower), bitter coarser (higher).
+        // 1 = finest, grindMax = coarsest (25 full-size, 60 Mini). Sour wants finer (lower), bitter coarser (higher).
         val finer = sour
-        val nudge = (shot.grindUsed + if (finer) -1 else 1).coerceIn(MachineFacts.GRIND_FINEST, MachineFacts.GRIND_COARSEST)
+        val nudge = (shot.grindUsed + if (finer) -clicks else clicks).coerceIn(MachineFacts.GRIND_FINEST, grindMax)
         val opposite = if (sour) Taste.BITTER else Taste.SOUR
-        val nudgeTried = earlier.any { it.grindUsed == nudge && Taste.of(it.taste) == opposite }
+        val sameScaleEarlier = earlier.filter { it.scale == grindMax }
+        val nudgeTried = sameScaleEarlier.any { it.grindUsed == nudge && Taste.of(it.taste) == opposite }
         // A wet, soft puck reads as "ground too fine" (community), like a slow shot. Manual: water on a
         // quad (luxe basket) puck is normal, so it says nothing there.
         val wetFine = puck == PuckIssue.WET && MachineFacts.drink(shot.drinkId)?.basket != Basket.LUXE
         // Bitter + wet: the puck agrees with the taste, one click coarser even with the time in the window.
         val wetNudge = wetFine && taste == Taste.BITTER && !nudgeTried && nudge != shot.grindUsed
+        val nominalDose = MachineFacts.drink(shot.drinkId)?.doseG
+        // How far time (flow, for a weighed cup) backs the taste. A personal band counts more than the references.
+        val personal = r.bandKind == BandKind.PERSONAL_FLOW || r.bandKind == BandKind.PERSONAL_TIME
+        val confidence = when {
+            taste == Taste.BALANCED -> Confidence.HIGH
+            r.time == null || r.time == Level.OK -> Confidence.MEDIUM
+            (sour && r.time == Level.LOW) || (!sour && r.time == Level.HIGH) -> if (personal) Confidence.HIGH else Confidence.MEDIUM
+            // Tasted in milk, a weak taste against the reference band: not enough to doubt the taste.
+            shot.recipeId != null && !personal -> Confidence.MEDIUM
+            else -> Confidence.LOW
+        }
         val notes = buildList {
+            // A weighed dose well off the nominal one explains a flow shift by itself (the grinder doses by weight).
+            if (shot.doseG != null && nominalDose != null && kotlin.math.abs(shot.doseG - nominalDose) > DOSE_TOLERANCE_G) add(CoachNote.DOSE_OFF)
             // The puck first: it is the photo's verdict on this very shot.
             if (!prepFirst && puck == PuckIssue.CHANNELING) add(CoachNote.PUCK_CHANNELING)
             if (!prepFirst && puck == PuckIssue.UNEVEN) add(CoachNote.PUCK_UNEVEN)
@@ -207,7 +337,7 @@ object Coach {
             else if (wetFine && !wetNudge) add(CoachNote.PUCK_WET)
             // Taste and time disagreeing usually means channeling: said only when the puck photo has not settled it.
             val mixed = taste != Taste.BALANCED && ((sour && r.time == Level.HIGH) || (!sour && r.time == Level.LOW))
-            if (mixed && puck != PuckIssue.OK && puck?.badPrep != true) add(CoachNote.MIXED)
+            if (mixed && confidence != Confidence.LOW && puck != PuckIssue.OK && puck?.badPrep != true) add(CoachNote.MIXED)
             if (r.yield == Level.HIGH) add(CoachNote.OVER_YIELD)
             if (r.yield == Level.LOW) add(CoachNote.UNDER_YIELD)
             if (beanDay != null && beanDay > BrewPrefs.BEAN_OK_DAYS) add(CoachNote.STALE)
@@ -215,7 +345,7 @@ object Coach {
             if (r.timeEstimated) add(CoachNote.TIME_ESTIMATED)
         }
         fun advice(step: CoachStep, src: Source, why: Reason, grind: Int? = null, st: Strength? = null, tp: BrewTemp? = null, tried: Int? = null) =
-            CoachAdvice(step, puck, src, why, r, notes, settlingDone, grind, st, tp, tried)
+            CoachAdvice(step, puck, src, why, r, notes, settlingDone, grind, st, tp, tried, confidence)
 
         if (taste == Taste.BALANCED) return advice(CoachStep.KEEP, Source.MANUAL, Reason.NONE)
         // The puck rules are ours (community); the fixes it points to (tamp to the funnel, clean rim) are the manual's.
@@ -229,6 +359,11 @@ object Coach {
             return if (wantedWay(rec)) advice(CoachStep.MATCH_GRIND, Source.MANUAL, Reason.MACHINE_AGREES, grind = rec)
             else advice(CoachStep.CONFLICT, Source.MANUAL, Reason.NONE, grind = rec)
         }
+
+        // Time (flow) says the opposite of the taste: before moving a lever, the same shot again with careful prep,
+        // unless the last shot of this coffee and drink already tasted the same (then the levers, as usual).
+        val repeatedAlready = earlier.firstOrNull()?.let { Taste.of(it.taste) == taste } == true
+        if (confidence == Confidence.LOW && !repeatedAlready && !wetNudge) return advice(CoachStep.REPEAT, Source.COMMUNITY, Reason.NONE)
 
         // Grind matches. If the time agrees with the taste, one click is the strongest lever,
         // unless that grind was already tried and tasted the other way.

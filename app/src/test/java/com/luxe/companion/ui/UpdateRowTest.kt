@@ -34,7 +34,7 @@ class UpdateRowTest {
         val r = Release(25, "Luxe 0.1.25", "x", "u", 7156008)
         val vm = LuxeViewModel(app)
         rule.setContent { LuxeTheme(false) { Box(Modifier.size(829.dp, 393.dp)) { CareScreen(vm) } } }
-        for (s in listOf(UpdateState.Idle, UpdateState.Checking, UpdateState.UpToDate(0), UpdateState.Downloading(r, .5f),
+        for (s in listOf(UpdateState.Idle, UpdateState.Checking, UpdateState.UpToDate(0), UpdateState.Available(r), UpdateState.Downloading(r, .5f),
             UpdateState.Ready(r, File("x")), UpdateState.Installing(r), UpdateState.Failed("boom"), UpdateState.Failed("b", UpdateState.Ready(r, File("x"))))) {
             rule.runOnUiThread { f.value = s }
             rule.waitForIdle()

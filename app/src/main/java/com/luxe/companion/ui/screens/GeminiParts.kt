@@ -102,7 +102,7 @@ fun changeLabel(c: Change): String = when (c.lever) {
 fun changeSettings(c: Change, shot: ShotEntity): List<Pair<String, String>> {
     val scope = shot.beanId?.toString() ?: "none"
     return when (c.lever) {
-        Lever.GRIND -> listOf(BrewPrefs.mineKey(scope, shot.drinkId) to c.to)
+        Lever.GRIND -> listOf(BrewPrefs.mineKey(scope, shot.drinkId, shot.scale) to c.to)
         Lever.STRENGTH -> listOf("strength.${shot.drinkId}" to c.to)
         Lever.TEMP -> listOf(BrewPrefs.tempKey(scope) to c.to)
     }

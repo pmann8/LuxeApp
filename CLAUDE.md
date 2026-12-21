@@ -66,8 +66,18 @@ everything is still open.
   Test: `am start … --ei shelf_s 15 --ei sleep_s 60` (until restart), `--ez shelf true`.
   Double-tap-to-wake: `/proc/tp_wakeup_gesture` exists (0 by default);
   `tools/dock/dt2w.sh` sets it to 1 at boot (installed 2026-11-12 as `/data/adb/service.d/luxe-dt2w.sh`; physical double tap not tested remotely).
-- Room is at v5 (migrations: v2 `shot.recipeId`, v3 `puck` table, v4 `shot.mainStartS`, v5 `puck.issue`). Keep adding migrations, never
+- Room is at v7 (migrations: v2 `shot.recipeId`, v3 `puck` table, v4 `shot.mainStartS`, v5 `puck.issue`, v6 `shot.doseG`, v7 `shot.grindMax` for 25- vs 60-step grinders). Keep adding migrations, never
   destructive fallback: the owner's log lives there.
+- Ninja Luxe Café Mini (`ES301`) & Mini Plus (`ES351`, `ES352` = EU/UK with hot water) support (2026-12-19; sources and
+  VERIFY list in `docs/luxe-mini-facts.md`, checked against Ninja's ES301UK / ES350UK guides and product pages):
+  three `MachineModel` entries, `grindMax = 60` (`grindNudgeClicks = 2`, `@60` BrewPrefs keys, Room v7 `shot.grindMax`).
+  Baskets: EU/UK ES301 double only, EU/UK Mini Plus single + double, US/CA Minis double + Luxe (`hasLuxeBasket`), no
+  quad. Filter: EU/UK 175 / 235 ml in the double basket (tamped), US 6–12 oz (10–12 oz Luxe); sizes shown as volumes.
+  No americano on any Mini; hot water only on ES352. Brew temperature = TEMP/STRENGTH button; hidden menu shifts
+  (_h06 froth temp, _h07 hardness, _h08 froth volume on Mini Plus): `MachineProfile.codes()` rewrites full-size texts,
+  Care shows the Mini rows and how to open the menu (ES301: hold DESCALE; Plus: MENU). ES301 manual-wand steps follow
+  IB301 (PRE-HEAT, STEAM/BREW valve, 5–7 / 8–12 s). Minis hide the setup guide and the water filter card (full-size
+  procedures). Renders: `-Pscreens=m301eu_care,m352eu_froth_go,m301us_filter,…` (prefix `m<model><eu|us>_`).
 - Log + coach (`LogScreen.kt`, `CoachScreen.kt`, rules in `data/Coach.kt`): timer → "Valuta il
   gusto" → coach for that shot; any log row reopens it. Coach order from the manual: match
   recommended grind → strength → _h06, one step at a time (it looks at earlier shots of the same
@@ -105,7 +115,17 @@ everything is still open.
   REC16130, cold-pressed double; labelled "Sito Ninja · non dal manuale"). Rule kept for them: flavourings go in the cup,
   only milk/cream in the jug. Deferred (second batch): cookie butter (spread in the cup), white mocha, pistachio, dirty
   matcha, proffee, espresso martini, maple latte/cappuccino, cheesecake foam, and the three Luxe-filter drinks (Vietnamese,
-  salted caramel over ice, pumpkin cream: filter sizes per style still VERIFY). Glasses in `recipeGlass` (`Layer.label`
+  salted caramel over ice, pumpkin cream: filter sizes per style still VERIFY). Second batch added 2026-12-21 (17, total 36):
+  cookie butter, white mocha, iced pistachio, dirty matcha, proffee, espresso martini, maple sea salt, cheesecake foam,
+  Vietnamese iced (Cold Brew base), salted caramel over ice (Over Ice base), pumpkin cream and sweet cream cold brew
+  (Cold Brew base), lavender oat, cinnamon dolce, iced mocha, café flat white, Irish cream. Spreads/pudding/pumpkin/caramel
+  stay out of the jug (in the cup, or folded into the foam in a cup after frothing). A filter base hides the recipe where
+  `MachineProfile.supports` lacks the style; `espressoBase` ignores filter bases. `RecipeScreen.pourMap` and the glass's
+  layer count go to machine.json (`pours`, `glassLayers`): the web reads its pours from there and `recipes.test.ts` checks
+  its glasses against them; `CommunityRecipesTest` checks pours fit the steps on the phone. Shared custom drinks: a saved
+  drink's summary has "Condividi" (QR + link `…/Luxe/#drink=<b64url {"v":1,…stored JSON}>`, `MyDrinks.shareCode` /
+  `mine.ts shareCode`, shared vector in `MyDrinkShareTest` / `mine.test.ts`); the web opens the link on a preview
+  (`ImportDrink`) with "Aggiungi alle mie bevande"; the phone app cannot open links (no deep link). Glasses in `recipeGlass` (`Layer.label`
   names a layer its colour does not: miele, tonica, chai…), layer → step in `pourSteps`. Home shows Community as a
   sideways row over the whole width (`CommunityRow`, owner chose C1 on the 4MxyAc… canvas): columns of two tiles,
   3.4 columns in view, both edges fade while there is more, a steel knob pages on, progress bar + "N ricette · scorri".
@@ -131,7 +151,9 @@ everything is still open.
   `tools/dock/audio/`, skips if absent): edges within 0.1–0.3 s. Each shot: ~1.3 s pump pulse, ~9 s pause
   (pre-infusion), main run. The timer starts on the first pulse, a run ≥ 5 s that stops ends the shot,
   `shot.mainStartS` (Room v4) stores when the main run began; the coach and the 25–30 s window use the
-  main run (hand-timed shots: total − 10 s, marked estimated). "Avvia a mano"/Stop remain. Not yet tried
+  main run (hand-timed shots: total − 10 s, marked estimated). "Avvia a mano"/Stop remain. Americano (2026-12-18, owner: the timer stopped right after the water): the same pump pours the hot
+  water first, so on an americano a long run before any pulse is the water (`pumpRun` → WATER, once); the next pump
+  start restarts the clock ("Americano: prima l'acqua…") and the espresso after it ends the shot. Web mirrors it (`pump.ts`). Not yet tried
   live on the machine.
 - Grinder ear (2026-12-09, untuned, backlog item "auto-advance Macina → Pressa"): `audio/GrindDetector.kt`.
   The grinder is loud steady broadband noise, unlike the 50 Hz pump and unlike speech. Every 100 ms: level of the
@@ -215,6 +237,23 @@ everything is still open.
   granted with `adb shell pm grant` (2026-11-12). Pull with `tools/dock/pull-audio.sh`
   (→ `tools/dock/audio/`, git-ignored). Off with setting `probe.audio=off`. Purpose: tune a
   pump detector against real shots, quiet and noisy kitchen.
+- Motion probe (2026-12-15, `audio/MotionLog.kt`, owner: "the accelerometer is pretty neat"): with "Save WAV and sensor
+  debug clips" on, every kept shot/grind/froth recording also gets `<name>.motion.csv` (`t_s,s,x,y,z`: `a` accelerometer,
+  `g` gyro, `m` compass, `p` proximity, `b` battery °C once a second; all sensors at FASTEST, same zero as the WAV, 5 min
+  cap) and a `motion` block in its JSON (sensor names, minDelay, delivered Hz, clock skew, battery start/end). Plot with
+  `tools/dock/plot_motion.py <dir|recording>` (mic 50 Hz vs accel vibration vs gyro/compass, dB contrast pump vs idle).
+  Purpose: see whether the pump and grinder shake the phone clearly enough for a vibration detector. Ideas ranked in
+  https://claude.ai/artifact/Gi9wskhuQyzJJgHwyuGHJ3 (hand wave dropped by owner; BLE scale: owner buying one, Bookoo
+  Themis suggested for its open protocol). First run 2026-12-15 (twin build, 1 quiet + 1 noisy shot): BMI120 accel
+  202 Hz (gyro same, AK09918 compass 50 Hz); pump vs idle +34–35 dB on the accelerometer, as much as the mic's 50 Hz;
+  gyro +20, compass +3 (dropped); the grinder did not show (one grind only, unconfirmed). Proximity's first event is
+  stale (on-change replay), so `clockSkewMs` now comes from the accelerometer. `audio/VibrationDetector.kt`: std dev
+  of |a| per 100 ms frame in dB(mg) vs the floor (quieter tenth of 10 s), 3 frames over +15 dB AND tonal (last 200 ms:
+  mains line ≥ 10 dB over ±15 Hz; the pump's vibration is one narrow 50 Hz line, +62 dB over the median bin, while
+  handling jolts of 0.3–1 s, which fooled the level alone, are broadband). Level-only replay: edges within 0.04–0.18 s of
+  the mic on both shots. Runs live inside
+  MotionLog and marks `vibe_on`/`vibe_off` in the recording's JSON. Not wired to the timer yet; replay real files with
+  `tools/dock/vibe_edges.py` (same maths, prints edges vs the mic's) and tune before it drives anything.
 - Self-update (2026-12-09, `update/Updater.kt`, `UpdateReceiver.kt`, `.github/workflows/release.yml`,
   setup in `docs/updates.md`): "Run workflow" builds the release APK in GitHub Actions (signed with the Mac's
   debug keystore from secret `DEBUG_KEYSTORE`) and publishes release `build-<N>` with `luxe-<N>.apk`; versionCode
@@ -222,7 +261,9 @@ everything is still open.
   fine-grained read token (`github.token` in `local.properties` → `BuildConfig.UPDATE_TOKEN`, secret `UPDATE_TOKEN`
   in CI) every 4 h from the idle loop and on Cura → "Cerca aggiornamenti", downloads to `cacheDir/update`,
   installs with PackageInstaller (silent as device owner) only while the shelf shows and no shot runs, or on
-  "Installa ora". Keys `update.checked|pending|done|failed|tokenExp`. A failed version is not auto-retried.
+  "Installa ora". Keys `update.checked|pending|done|failed|tokenExp`. Since 2026-12-19 (issue #20, Play Protect "harmful app"): no `REQUEST_INSTALL_PACKAGES`; only the device-owner dock
+  downloads and installs (Android waives the permission for a device owner); any other phone gets "Download", which opens the
+  APK in the browser. release.yml fails if an install permission comes back. A failed version is not auto-retried.
   First release build-25 (2026-12-11, workflow green): on 0.1.21 and 0.1.25, Care crashed as soon as the download was
   ready (the 40 dp "Installa ora" Cta got a negative end padding); fixed in the next build (`UpdateRowTest`). An auto check
   that lands while Care is closed still installs on the shelf, so 25 can reach 26 by itself. Build-31 was refused as
@@ -264,6 +305,38 @@ everything is still open.
   recipe froth step `froth_02`, a recipe's espresso step `brew_06`; the left panel plays it (tap stops), words forced light, the
   glass shrinks to a 104×118 corner inset; the jug drawing stays on the fill step. `tools/setup-video/froth_clips.py` (DIwZvdYx9jo
   280–282.6 s and 291–295.3 s; the video cuts to the presenter in between). Hot water and filter have no footage.
+- Custom drinks ("Mine" category, `data/machine/MyDrinks.kt`, `ui/screens/MyDrinkScreen.kt`, 2026-12-15): one JSON row per
+  drink in `setting` (`mydrink.<id>`), no schema change. Parts: coffee base, milk ml + froth (null = cold) + `plant`, ice,
+  `cup`/`top` lists of `Extra` (preset `ExtraKind` with teaspoons, or OTHER with the owner's words; first-slice "cup"/"finish"
+  text loads as OTHER). Editor layer by layer (owner chose row A of https://claude.ai/artifact/DKrjynYuowDqZncpA1HoDm): a new
+  drink walks Coffee → Milk → In the glass → On top → Name, a saved one opens on a summary of rows; rail hidden while editing.
+  Steps and glass are generated (`MyDrinks.steps/layers/pours`). Renders `mine_new,mine_edit,mine_milk,mine_glass,mine_top,mine_name`.
+  2026-12-15 test feedback: cold milk (froth null) means no steam; the glass draws the toppings (`GlassSpec.toppings`: cream dome,
+  drizzle, cocoa/cinnamon dust, shavings, pistachios) once every layer is in; extras tiles share the full height; Italian amounts
+  read "2 cc di …". Empty "Mine" is one centred card with the Cta (`mine_empty`).
+- Guest / Airbnb mode (2026-12-21, `data/Guest.kt`, `ui/screens/GuestScreen.kt`, web `guest.ts` + `screens/guest.tsx`):
+  keys `guest.on|pin|drinks|note` (PIN 4 digits, default 0000; drinks CSV, defaults filtered by `MachineProfile.supports`).
+  Settings → "Ospiti" tab (web: card in Settings) sets them and shows a QR menu: `https://davidmarinangeli.github.io/Luxe/#guest=<b64url JSON>`
+  (v, model, region, lang, bean, grind per allowed drink, strength, temp, drinks, note); Android shares the link, web copies
+  it or prints a card (`window.print`). Guest view: no rail, only the chosen drinks + bean (read-only) + note; grind/strength/
+  temp/good/recipe.single writes are refused while on; shot/recipe end → guest home, no coach/puck; 2 min idle → guest home;
+  the host leaves with the PIN pad. A `#guest=` visit on the web runs in an in-memory sandbox (`store.setSandbox`) and never
+  writes the visitor's localStorage ("Esci dal menu ospiti" drops the hash). Codec vector shared by `GuestTest` / `guest.test.ts`;
+  web QR encoder `qr.ts` (checked against ZXing, v1–40). Owner's first run on the phone (2026-12-21): the notch cut the guest
+  home and the steps, and guides had no way back. Now guides get `GuestRail` (back + the host's menu, as wide as `NavRail`), the
+  guest home starts past the cutout, and the PIN pad replaces the menu instead of floating over it. Renders
+  `guest_home,guest_pin,guest_brew,guest_recipe` (web shots `guest_home,guest_pin`).
+- Bean bag (2026-12-21, `data/BeanMeta.kt`, `gemini/BagScanner.kt`, `ui/screens/BeanBag.kt`, web `bagscan.ts`): setting
+  `bean.meta.<id>` = JSON {roaster, roastLevel light|medium|dark, origin, notes, photo} (no schema change). Photo: phone
+  `filesDir/beans/bag_<id>.jpg` (480 px thumb), web a data URL (≤ 400 px); either side reads the other's form. Bean editor
+  (New / Edit) scrolls: name, roast date, roast level (sets _h06: light HI, medium M, dark LO, "Impostata dalla tostatura"),
+  temperature (Edit too now), roaster, origin, notes; header has the bag (photo or a drawn bag in the roast's colour) and
+  "Scansiona il sacchetto". Phone: the camera app (`TakePuckPhoto`), or on the kiosk dock (no camera app in lock task) a QR
+  to the companion page, stage `bag` on the puck server (port 8765, one-time token). Offline-first: no Gemini key = photo
+  only + "with a key Luxe reads the label"; with a key the puck's model cascade reads the label (responseSchema, prompt in
+  the app language), `BagScan.parse` / `parseScan` checks it (roast date only if printed as such, not future, ≤ 2 years)
+  and fills the editor. Hero + list show photo/badge, roast pill, roaster · origin, notes. Tests `BeanMetaTest`,
+  `bagscan.test.ts`; renders `beans_scan`, `beans_nokey`. Not yet tried against the real API or on the phone.
 - Cloud builds: `./gradlew assembleRelease -Ptwin` makes "Luxe test" (`com.luxe.companion.test`), which installs
   next to the dock's app: a cloud build is signed with another debug key, so it cannot update the real app (the
   Mac's `~/.android/debug.keystore` signs that one). No Gemini key built in (type it on the dock), not device owner
@@ -306,6 +379,30 @@ everything is still open.
   "La tua" / "Macchina" switch picks which value the crown sets; the open step is large,
   tap it to advance. Timer: drip button next to Stop, drip marker on the ring, phases
   card (first drop / flow / total); yield is optional (the machine pours a preset volume).
+
+- Trustworthy evaluation (2026-12-15, owner: "I feel like I'm always wrong"; dock log: singles pour 27–40 g, median
+  ~34 g, balanced shots run 15–22 s of main run): the taste is the verdict. A balanced shot is never amber (coach tiles,
+  log) and Gemini may not change it; Gemini's change must go the taste's way (`ShotReader.towardTaste`, else the next
+  model is asked). Time is judged against the owner's balanced shots of the same coffee + drink (`Coach.timeBand`:
+  ≥ 2, range ± 3 s; timer ring, window line, coach bar, Gemini prompt), the 25–30 s window only before that. Gemini is
+  told the manual's output is nominal and judges the yield only against the usual. Optional weighed dose per shot
+  (timer yield card → "Ho pesato anche la dose", tare the empty portafilter, weigh after grinding) → ratio. The app
+  logs its own intensity, not the machine's: the brew step calls out an intensity different from the last shot,
+  and the coach's intensity tile cycles to correct a logged shot. `gemSig` carries `v2` so old readings are redone.
+  Flow evaluator (2026-12-15, owner said "let's try this theory"; doc https://claude.ai/artifact/XV9P9E13h7sro48SpsWS1K):
+  the Luxe is volumetric, so a weighed shot is judged on flow = cup g / main-run s (`Coach.flow`) against the balanced
+  NEAT shots of the coffee + drink (`flowBand`, ≥ 2, ± 0.2 g/s; recipe shots were tasted in milk and stay out), else
+  `REFERENCE_FLOW` 1.3–2.3 g/s; shown as seconds for that cup (`Reading.timeBand`, `bandKind`). Unweighed: seconds as
+  above. `CoachAdvice.confidence`: flow backing the taste = HIGH (personal) / MEDIUM; flow against it = LOW →
+  step `REPEAT` (same shot, careful prep, taste neat), once. Weighed dose > 0.5 g off nominal → note `DOSE_OFF`.
+  Timer: `Coach.expectedSeconds` over the usual cup ("Previsto per 34 g: 15–26 s").
+  Calmer evaluation (2026-12-16, owner chose "keep Gemini visible" on https://claude.ai/artifact/G9mNSFvtfKFQDy1GQDS9af):
+  the coach's step 2 is `Verdict`: left one number (`Measure`: flow on a 1–3 g/s bar vs the band, or main-run seconds
+  when unweighed; a balanced shot reads "counts toward your range") + one facts line; right "Next shot" + `GemBadge`,
+  the head, only the lever that moves (`FromTo`, or the 3 prep/repeat steps), one why line (Gemini's sentence when it
+  agrees, else the coach's short reason), Gemini's other idea in one amber line with "Use it", then "Details" + Cta.
+  `Details` holds the 4 tiles, puck, delete, the coach's full reading, notes, next hint and Gemini's whole reading
+  (causes, tip, retry). Renders `coach_bitter`, `coach_bitter_differ`, `coach_details`.
 
 ## Read first
 

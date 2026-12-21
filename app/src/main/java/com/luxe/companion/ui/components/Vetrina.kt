@@ -27,6 +27,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import com.luxe.companion.data.machine.ExtraKind
+import com.luxe.companion.data.machine.MyDrink
+import com.luxe.companion.data.machine.MyDrinks
+import com.luxe.companion.data.machine.MyLayer
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -46,6 +51,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -70,6 +76,8 @@ import com.luxe.companion.data.Taste
 import com.luxe.companion.data.machine.Basket
 import com.luxe.companion.data.machine.Drink
 import com.luxe.companion.data.machine.DrinkKind
+import com.luxe.companion.data.machine.MachineFacts
+import com.luxe.companion.data.machine.Froth
 import com.luxe.companion.ui.theme.DmSans
 import com.luxe.companion.ui.theme.Jakarta
 import com.luxe.companion.ui.theme.LocalLuxe
@@ -109,12 +117,18 @@ object Liquid {
     val Chai = Color(0xFFB07A4C)
     val Condensed = Color(0xFFEBDDBF)
     val Gelato = Color(0xFFF3E9D2)
+    val Pistachio = Color(0xFFA8B86A)
+    val Lavender = Color(0xFFB7A2CC)
+    val Pumpkin = Color(0xFFE0A86A)
 }
 
 enum class Vessel { CUP, MUG, TALL, TUMBLER }
 
+/** What can sit on a drink's surface: a dome of cream first, the rest scattered over it (or over the liquid). */
+enum class Topping { CREAM, DRIZZLE, COCOA, CINNAMON, SHAVINGS, NUTS }
+
 /** One band of liquid, bottom-up. [ice] draws cubes in it; [label] names it on the recipe screen when its colour does not. */
-class Layer(val f: Float, val color: Color, val ice: Boolean = false, val label: Int? = null)
+class Layer(val f: Float, val color: Color, val ice: Boolean = false, val label: Int? = null, val text: String? = null)
 
 /** A glass in dp at scale 1: body width and height, bottom radius, layers bottom-up. */
 class GlassSpec(
@@ -123,6 +137,8 @@ class GlassSpec(
     val h: Float,
     val layers: List<Layer>,
     val hot: Boolean = true,
+    /** Drawn on the surface once every layer is in (owner, 2026-12-15: show what goes on top). */
+    val toppings: List<Topping> = emptyList(),
 ) {
     val handle: Boolean get() = vessel == Vessel.CUP || vessel == Vessel.MUG
     /** Width including the handle, the size the composable takes. */
@@ -139,6 +155,10 @@ class GlassSpec(
         else -> 0f
     }
 }
+
+/** A drink's name: the one the owner typed for their own drinks, else the string resource. */
+@Composable
+fun drinkName(d: Drink): String = d.label ?: stringResource(d.nameRes)
 
 /** The glass for each drink. Sizes grow with the dose so single, double and quad read at a glance. */
 fun glassOf(d: Drink): GlassSpec = when (d.kind) {
@@ -176,7 +196,61 @@ fun glassOf(d: Drink): GlassSpec = when (d.kind) {
         "froth_cold" -> GlassSpec(Vessel.TALL, 46f, 66f, listOf(Layer(.44f, Liquid.Milk), Layer(.36f, Liquid.Foam)), hot = false)
         else -> GlassSpec(Vessel.TALL, 46f, 66f, listOf(Layer(.44f, Liquid.Milk), Layer(.36f, Liquid.Foam)))
     }
-    DrinkKind.RECIPE -> recipeGlass(d.id)
+    DrinkKind.RECIPE -> d.mine?.let { myGlass(it) } ?: recipeGlass(d.id)
+}
+
+/**
+ * The glass of one of the owner's drinks, from its parts: the vessel from ice and milk, each band's height from
+ * its volume (coffee from the machine's preset, the milk typed, a splash for what goes in the cup).
+ */
+fun myGlass(m: MyDrink): GlassSpec {
+    val base = m.base?.let { MachineFacts.drink(it) }
+    val coffeeMl = base?.outputMl?.values?.firstOrNull() ?: 40.0
+    val foamShare = when (m.froth) {
+        Froth.STEAMED -> .10; Froth.THIN -> .22; Froth.THICK -> .36; Froth.EXTRA_THICK -> .50; Froth.COLD_FOAM -> .45; null -> 0.0
+    }
+    val kinds = MyDrinks.layers(m)
+    val vol = kinds.map {
+        when (it) {
+            MyLayer.CUP -> 14.0
+            MyLayer.COFFEE -> coffeeMl
+            MyLayer.MILK -> m.milkMl * (1 - foamShare)
+            MyLayer.FOAM -> m.milkMl * foamShare * 1.6
+        }
+    }
+    val total = vol.sum().coerceAtLeast(1.0)
+    val americano = base?.kind == DrinkKind.AMERICANO
+    val layers = kinds.mapIndexed { i, k ->
+        val f = (vol[i] / total * .80).toFloat().coerceAtLeast(.07f)
+        when (k) {
+            MyLayer.CUP -> m.cup.first().let { e ->
+                if (e.kind == ExtraKind.OTHER) Layer(f, Liquid.Syrup, text = e.text) else Layer(f, Liquid.Syrup, label = e.kind.nameRes)
+            }
+            MyLayer.COFFEE -> Layer(f, if (americano) Liquid.Americano else Liquid.Coffee, ice = m.ice && !m.hasMilk)
+            MyLayer.MILK -> Layer(f, Liquid.Milk, ice = m.ice)
+            MyLayer.FOAM -> Layer(f, Liquid.Foam)
+        }
+    }
+    // Cold milk poured as it is cools the drink: no steam (owner, 2026-12-15), as with ice or cold foam.
+    val hot = !m.ice && m.froth != Froth.COLD_FOAM && !(m.hasMilk && m.froth == null)
+    val tops = m.top.mapNotNull {
+        when (it.kind) {
+            ExtraKind.WHIPPED_CREAM -> Topping.CREAM
+            ExtraKind.CARAMEL_DRIZZLE -> Topping.DRIZZLE
+            ExtraKind.COCOA -> Topping.COCOA
+            ExtraKind.CINNAMON -> Topping.CINNAMON
+            ExtraKind.CHOCOLATE_SHAVINGS -> Topping.SHAVINGS
+            ExtraKind.PISTACHIOS -> Topping.NUTS
+            else -> null
+        }
+    }
+    return when {
+        m.ice -> GlassSpec(Vessel.TUMBLER, 48f, 70f, layers, hot = false, toppings = tops)
+        m.milkMl >= 150 -> GlassSpec(Vessel.TALL, 46f, 74f, layers, hot = hot, toppings = tops)
+        m.hasMilk -> GlassSpec(Vessel.CUP, 62f, 50f, layers, hot = hot, toppings = tops)
+        americano -> GlassSpec(Vessel.MUG, 50f, 60f, layers, toppings = tops)
+        else -> GlassSpec(Vessel.CUP, 56f, 42f, layers, toppings = tops)
+    }
 }
 
 /** Recipe glasses: real layers bottom-up. Also drawn big on the recipe screen. */
@@ -205,6 +279,23 @@ fun recipeGlass(id: String): GlassSpec = when (id) {
     "cr_dirty_chai" -> GlassSpec(Vessel.TUMBLER, 48f, 70f, listOf(Layer(.22f, Liquid.Chai, label = R.string.rc_l_chai), Layer(.38f, Liquid.Milk, ice = true), Layer(.18f, Liquid.Coffee)), hot = false)
     "cr_london_fog" -> GlassSpec(Vessel.MUG, 52f, 60f, listOf(Layer(.40f, Liquid.Tea, label = R.string.rc_l_tea), Layer(.28f, Liquid.Milk), Layer(.12f, Liquid.Foam)))
     "cr_ice_cubes" -> GlassSpec(Vessel.TUMBLER, 48f, 62f, listOf(Layer(.66f, Liquid.Coffee.copy(alpha = .85f), ice = true)), hot = false)
+    "cr_cookie_butter" -> GlassSpec(Vessel.TALL, 46f, 74f, listOf(Layer(.10f, Liquid.Syrup, label = R.string.rc_l_cookie_butter), Layer(.18f, Liquid.Coffee), Layer(.48f, Liquid.Milk), Layer(.12f, Liquid.Foam)))
+    "cr_white_mocha" -> GlassSpec(Vessel.TALL, 46f, 74f, listOf(Layer(.12f, Liquid.Condensed, label = R.string.rc_l_white_choc), Layer(.18f, Liquid.Coffee), Layer(.46f, Liquid.Milk), Layer(.12f, Liquid.Foam)))
+    "cr_pistachio_latte" -> GlassSpec(Vessel.TUMBLER, 48f, 70f, listOf(Layer(.12f, Liquid.Pistachio, label = R.string.rc_l_pistachio), Layer(.20f, Liquid.Coffee), Layer(.46f, Liquid.Milk, ice = true)), hot = false, toppings = listOf(Topping.NUTS))
+    "cr_dirty_matcha" -> GlassSpec(Vessel.TUMBLER, 48f, 70f, listOf(Layer(.18f, Liquid.Matcha), Layer(.40f, Liquid.Milk, ice = true), Layer(.20f, Liquid.Coffee)), hot = false)
+    "cr_proffee" -> GlassSpec(Vessel.TUMBLER, 48f, 70f, listOf(Layer(.54f, Liquid.Milk, ice = true, label = R.string.rc_l_protein), Layer(.24f, Liquid.Coffee)), hot = false)
+    "cr_espresso_martini" -> GlassSpec(Vessel.TUMBLER, 46f, 58f, listOf(Layer(.56f, Liquid.Coffee), Layer(.20f, Liquid.Crema, label = R.string.rc_l_foam)), hot = false)
+    "cr_maple_latte" -> GlassSpec(Vessel.TALL, 46f, 72f, listOf(Layer(.08f, Liquid.Syrup, label = R.string.rc_l_maple), Layer(.18f, Liquid.Coffee), Layer(.50f, Liquid.Milk), Layer(.10f, Liquid.Foam)))
+    "cr_cheesecake_foam" -> GlassSpec(Vessel.TUMBLER, 48f, 72f, listOf(Layer(.08f, Liquid.Syrup, label = R.string.rc_l_vanilla), Layer(.38f, Liquid.Milk, ice = true, label = R.string.rc_l_oat), Layer(.16f, Liquid.Coffee), Layer(.24f, Liquid.Gelato, label = R.string.rc_l_cheesecake)), hot = false)
+    "cr_vietnamese_iced" -> GlassSpec(Vessel.TUMBLER, 48f, 70f, listOf(Layer(.14f, Liquid.Condensed, label = R.string.rc_l_condensed), Layer(.62f, Liquid.ColdBrew, ice = true)), hot = false)
+    "cr_salted_caramel_cold" -> GlassSpec(Vessel.TUMBLER, 48f, 72f, listOf(Layer(.06f, Liquid.Syrup, label = R.string.rc_l_caramel), Layer(.52f, Liquid.Filter, ice = true), Layer(.24f, Liquid.Foam)), hot = false, toppings = listOf(Topping.DRIZZLE))
+    "cr_pumpkin_cream" -> GlassSpec(Vessel.TUMBLER, 48f, 72f, listOf(Layer(.06f, Liquid.Syrup, label = R.string.rc_l_vanilla), Layer(.52f, Liquid.ColdBrew, ice = true), Layer(.24f, Liquid.Pumpkin, label = R.string.rc_l_pumpkin)), hot = false, toppings = listOf(Topping.CINNAMON))
+    "cr_vanilla_sweet_cold_brew" -> GlassSpec(Vessel.TUMBLER, 48f, 72f, listOf(Layer(.06f, Liquid.Syrup, label = R.string.rc_l_vanilla), Layer(.52f, Liquid.ColdBrew, ice = true), Layer(.24f, Liquid.Foam)), hot = false)
+    "cr_lavender_oat" -> GlassSpec(Vessel.TALL, 46f, 72f, listOf(Layer(.08f, Liquid.Lavender, label = R.string.rc_l_lavender), Layer(.18f, Liquid.Coffee), Layer(.50f, Liquid.Milk, label = R.string.rc_l_oat), Layer(.10f, Liquid.Foam)))
+    "cr_cinnamon_dolce" -> GlassSpec(Vessel.TALL, 46f, 72f, listOf(Layer(.08f, Liquid.Syrup, label = R.string.rc_l_cinnamon), Layer(.18f, Liquid.Coffee), Layer(.48f, Liquid.Milk), Layer(.12f, Liquid.Foam)), toppings = listOf(Topping.CINNAMON))
+    "cr_iced_mocha" -> GlassSpec(Vessel.TUMBLER, 48f, 70f, listOf(Layer(.14f, Liquid.Cocoa, label = R.string.rc_l_chocolate), Layer(.20f, Liquid.Coffee), Layer(.46f, Liquid.Milk, ice = true)), hot = false)
+    "cr_flat_white_cafe" -> GlassSpec(Vessel.CUP, 60f, 46f, listOf(Layer(.34f, Liquid.Coffee), Layer(.36f, Liquid.Milk), Layer(.08f, Liquid.Foam)))
+    "cr_irish_cream" -> GlassSpec(Vessel.MUG, 52f, 60f, listOf(Layer(.10f, Liquid.Condensed, label = R.string.rc_l_irish), Layer(.18f, Liquid.Coffee), Layer(.44f, Liquid.Milk), Layer(.12f, Liquid.Foam)))
     else -> GlassSpec(Vessel.TALL, 46f, 70f, listOf(Layer(.28f, Liquid.Coffee), Layer(.48f, Liquid.Milk), Layer(.10f, Liquid.Foam))) // flat white
 }
 
@@ -369,6 +460,8 @@ private fun DrawScope.glassBody(
         if (y < h) {
             // Surface line of the top layer.
             drawLine(Color.White.copy(alpha = .35f), Offset(0f, y + .75f * s), Offset(w, y + .75f * s), 1.2f * s)
+            val full = if (fills != null) fills.all { it >= .99f } else level >= .99f
+            if (full && spec.toppings.isNotEmpty()) toppings(spec.toppings, w, y, h, s)
         }
         // Volume: darker sides, lighter middle.
         drawRect(
@@ -409,6 +502,76 @@ private fun DrawScope.glassBody(
             cubicTo(w + hw, top, w + hw, bottom, w - inset - half - (if (spec.vessel == Vessel.CUP) w * .04f else 0f), bottom)
         }
         drawPath(handle, rimColor, style = Stroke(stroke * 1.1f, cap = StrokeCap.Round))
+    }
+}
+
+/** The toppings on a surface at [surface]: cream as a dome, the rest scattered along it (on the cream if any). */
+private fun DrawScope.toppings(tops: List<Topping>, w: Float, surface: Float, h: Float, s: Float) {
+    val ch = if (Topping.CREAM in tops) minOf(h * .22f, surface * .92f) else 0f
+    // Height of the top at x (0..1): the dome's flat-topped curve, or the flat surface.
+    fun at(fx: Float): Float {
+        val u = 2f * fx - 1f
+        return surface - ch * (1f - u * u * u * u)
+    }
+    if (ch > 0f) {
+        val dome = Path().apply {
+            moveTo(0f, surface + 1f * s)
+            var i = 0
+            while (i <= 24) { val fx = i / 24f; lineTo(w * fx, at(fx)); i++ }
+            lineTo(w, surface + 1f * s)
+            close()
+        }
+        drawPath(dome, Brush.verticalGradient(listOf(Color(0xFFFFFBF5), Color(0xFFEFE6D8)), startY = surface - ch, endY = surface))
+        // Piping lines so it reads as whipped cream, not foam.
+        for (k in 1..2) {
+            val inset = w * (.08f + .13f * k)
+            val yy = surface - ch * (.30f + .28f * k)
+            drawPath(
+                Path().apply { moveTo(inset, yy + ch * .22f); quadraticTo(w / 2f, yy - ch * .06f, w - inset, yy + ch * .22f) },
+                Color(0xFFD6C8B2), style = Stroke(1.1f * s, cap = StrokeCap.Round),
+            )
+        }
+    }
+    // Scattered spots: x spread by the golden ratio, depth by another sequence, the same on every draw.
+    fun spots(n: Int, from: Float, to: Float, depth: Float, seed: Float = 0f) = (0 until n).map { i ->
+        val fx = from + (to - from) * ((.13f + seed + i * .618034f) % 1f)
+        val fy = (.29f + seed + i * .414214f) % 1f
+        Offset(w * fx, at(fx) + (fy * depth - .8f) * s)
+    }
+    tops.forEach { t ->
+        when (t) {
+            Topping.CREAM -> Unit
+            Topping.DRIZZLE -> for (pass in 0..1) {
+                // Two thin threads that wander across and cross each other.
+                val path = Path()
+                val n = 28
+                for (i in 0..n) {
+                    val fx = .08f + .84f * i / n
+                    val wave = kotlin.math.sin((fx * 13f + pass * 2.1f).toDouble()).toFloat()
+                    val p = Offset(w * fx, at(fx) + (1.2f + wave * 1.6f + pass * .8f) * s)
+                    if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+                }
+                drawPath(path, Color(0xFFB8732E).copy(alpha = .92f), style = Stroke(1.3f * s, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            }
+            Topping.COCOA, Topping.CINNAMON -> {
+                val col = if (t == Topping.COCOA) Color(0xFF4A2A1C) else Color(0xFF9A5A2E)
+                spots(46, .06f, .94f, 4.2f).forEachIndexed { i, p ->
+                    drawCircle(col.copy(alpha = .55f + .4f * ((i * .37f) % 1f)), (.45f + .35f * ((i * .61f) % 1f)) * s, p)
+                }
+            }
+            Topping.SHAVINGS -> spots(14, .10f, .90f, 4f, .2f).forEachIndexed { i, p ->
+                val len = (2.2f + 2.4f * ((i * .53f) % 1f)) * s
+                rotate(-40f + 80f * ((i * .71f) % 1f), p) {
+                    drawRoundRect(Color(0xFF3A2014), Offset(p.x - len / 2f, p.y - .6f * s), Size(len, 1.2f * s), CornerRadius(.6f * s))
+                }
+            }
+            Topping.NUTS -> spots(12, .10f, .90f, 3.6f, .4f).forEachIndexed { i, p ->
+                val g = if (i % 3 == 0) Color(0xFF6E8F3E) else Color(0xFF9DBB64)
+                rotate(-30f + 60f * ((i * .43f) % 1f), p) {
+                    drawOval(g, Offset(p.x - 1.4f * s, p.y - .9f * s), Size(2.8f * s, 1.8f * s))
+                }
+            }
+        }
     }
 }
 
@@ -503,6 +666,22 @@ fun BangDisc(size: Dp = 30.dp) {
     val c = LocalLuxe.current
     Box(Modifier.size(size).clip(CircleShape).background(c.fill), contentAlignment = Alignment.Center) {
         H("!", (size.value * .5f).sp, color = c.onFill, maxLines = 1)
+    }
+}
+
+/**
+ * Snackbar (.snack): a glass bar at the top of a screen saying why something is switched off and what to do about it.
+ * "!" disc, then [content] (text and one quiet action, or a field while the action is under way).
+ */
+@Composable
+fun Snackbar(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier.heightIn(min = 52.dp).glass(26.dp).padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BangDisc(30.dp)
+        content()
     }
 }
 
@@ -698,7 +877,7 @@ fun TileName(text: String, size: TextUnit, lines: Int, modifier: Modifier = Modi
     val lineH = size * 1.15f
     Box(
         modifier.fillMaxWidth().heightIn(min = with(androidx.compose.ui.platform.LocalDensity.current) { (lineH * lines).toDp() }),
-        contentAlignment = Alignment.BottomStart,
+        contentAlignment = if (align == TextAlign.Center) Alignment.BottomCenter else Alignment.BottomStart,
     ) {
         androidx.compose.foundation.text.BasicText(
             text = text,

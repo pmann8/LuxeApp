@@ -21,9 +21,12 @@ import com.luxe.companion.ui.components.CardHead
 import com.luxe.companion.ui.components.Clip
 import com.luxe.companion.ui.components.ClipAssets
 import com.luxe.companion.ui.theme.LocalAppLocale
+import com.luxe.companion.data.machine.FrothMode
+import com.luxe.companion.data.machine.MachineModel
 import com.luxe.companion.ui.theme.LocalMachineProfile
 import com.luxe.companion.ui.components.LuxeIcon
 import com.luxe.companion.ui.components.NumberDisc
+import com.luxe.companion.ui.components.NoteCard
 import com.luxe.companion.ui.components.RoundIcon
 import com.luxe.companion.ui.components.fadeBottom
 import androidx.compose.foundation.layout.Arrangement
@@ -61,7 +64,10 @@ import com.luxe.companion.ui.components.Lab
 import com.luxe.companion.ui.components.Tag
 import com.luxe.companion.ui.components.Txt
 import com.luxe.companion.ui.components.glass
+import com.luxe.companion.ui.theme.LocalAppLocale
+import com.luxe.companion.ui.theme.LocalClock24h
 import com.luxe.companion.ui.theme.LocalLuxe
+import com.luxe.companion.ui.theme.formatClockTime
 import java.time.LocalDate
 import androidx.compose.ui.unit.em
 import java.time.format.DateTimeFormatter
@@ -118,7 +124,10 @@ fun CareScreen(vm: LuxeViewModel, onSetup: () -> Unit = {}, onSettings: () -> Un
                     stringResource(R.string.care_lights), Modifier.weight(1f),
                     size = 14.sp, color = c.mute, lineHeight = 18.sp, maxLines = 2, minSize = 12.sp,
                 )
-                Ghost(stringResource(R.string.care_setup), height = 44.dp, icon = Icons.Book, onClick = onSetup)
+                // The setup guide follows the full-size manual (water filter, M+ flush): not for the Minis yet.
+                if (!LocalMachineProfile.current.isMini) {
+                    Ghost(stringResource(R.string.care_setup), height = 44.dp, icon = Icons.Book, onClick = onSetup)
+                }
                 Ghost(stringResource(R.string.nav_settings), height = 44.dp, icon = Icons.Dial, onClick = onSettings)
             }
 
@@ -126,7 +135,9 @@ fun CareScreen(vm: LuxeViewModel, onSetup: () -> Unit = {}, onSettings: () -> Un
             val due = fitted?.plusMonths(FILTER_MONTHS)
             val late = due != null && today.isAfter(due)
             val filterToday = fitted == today
-            CareCard(
+            // Neither Mini guide (ES301UK, ES350UK) lists a water filter, so the Minis get no filter card (VERIFY).
+            val mini = LocalMachineProfile.current.isMini
+            if (!mini) CareCard(
                 title = stringResource(R.string.care_filter),
                 how = when {
                     fitted == null -> stringResource(R.string.care_filter_none)
@@ -153,18 +164,24 @@ fun CareScreen(vm: LuxeViewModel, onSetup: () -> Unit = {}, onSettings: () -> Un
                 }
             }
             LoggedCard(vm, s, CareKeys.CLEAN, R.string.care_clean, R.string.care_clean_how) { help = "clean" }
-            LoggedCard(vm, s, CareKeys.DESCALE, R.string.care_descale, R.string.care_descale_how) { help = "descale" }
+            LoggedCard(vm, s, CareKeys.DESCALE, R.string.care_descale, if (mini) R.string.care_descale_how_mini else R.string.care_descale_how) { help = "descale" }
             UpdateRow(s)
         }
 
         /* ----- hidden menu ----- */
+        val profile = LocalMachineProfile.current
         Column(
             Modifier.width(252.dp).fillMaxHeight().glass(24.dp).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
         ) {
             CardHead(stringResource(R.string.care_menu), Modifier.height(36.dp)) {
                 RoundIcon(Icons.Help, stringResource(R.string.care_help), size = 36.dp, tint = c.acc) { help = "menu" }
             }
-            Txt(stringResource(R.string.care_menu_hint), Modifier.padding(top = 2.dp), size = 14.sp, color = c.soft, lineHeight = 18.sp, maxLines = 2, minSize = 12.sp)
+            val menuHint = when {
+                profile.model == MachineModel.ES301 -> R.string.care_menu_hint_es301
+                profile.isMini -> R.string.care_menu_hint_plus
+                else -> R.string.care_menu_hint
+            }
+            Txt(stringResource(menuHint), Modifier.padding(top = 2.dp), size = 14.sp, color = c.soft, lineHeight = 18.sp, maxLines = 2, minSize = 12.sp)
             Column(Modifier.weight(1f).padding(top = 6.dp)) {
                 fun cycle(key: String, options: List<String>, default: String) {
                     val cur = s[key] ?: default
@@ -175,10 +192,22 @@ fun CareScreen(vm: LuxeViewModel, onSetup: () -> Unit = {}, onSettings: () -> Un
                 MenuRow(3, R.string.h03, s[CareKeys.h(3)] ?: "ON") { cycle(CareKeys.h(3), listOf("ON", "OFF"), "ON") }
                 MenuRow(4, R.string.h04, "NO")
                 MenuRow(5, R.string.h05, "NO")
-                MenuRow(6, R.string.h06, BrewPrefs.temp(s, BrewPrefs.scope(bean)).label)
-                MenuRow(7, R.string.h07, s[CareKeys.h(7)] ?: "M") { cycle(CareKeys.h(7), listOf("LO", "M", "HI"), "M") }
-                MenuRow(8, R.string.h08, hd?.let { "hd $it" } ?: "—", last = true) {
-                    vm.put(CareKeys.HD, (((hd ?: -1) + 1) % 6).toString())
+                val hardness: () -> Unit = { vm.put(CareKeys.HD, (((hd ?: -1) + 1) % 6).toString()) }
+                val frothTemp: () -> Unit = { cycle(CareKeys.h(7), listOf("LO", "M", "HI"), "M") }
+                if (profile.isMini) {
+                    // Mini menu (ES301UK / ES350UK guides): _h06 froth temperature, _h07 hardness, _h08 froth volume
+                    // (Mini Plus only). Brew temperature is the TEMP/STRENGTH button. The froth temperature keeps its
+                    // full-size key, so switching machines does not lose it.
+                    val plus = profile.frothMode == FrothMode.AUTO
+                    MenuRow(6, R.string.h07, s[CareKeys.h(7)] ?: "M", onClick = frothTemp)
+                    MenuRow(7, R.string.h08, hd?.let { "hd $it" } ?: "—", last = !plus, onClick = hardness)
+                    if (plus) {
+                        MenuRow(8, R.string.h_froth_volume, s[CareKeys.h(8)] ?: "OFF", last = true) { cycle(CareKeys.h(8), listOf("OFF", "ON"), "OFF") }
+                    }
+                } else {
+                    MenuRow(6, R.string.h06, BrewPrefs.temp(s, BrewPrefs.scope(bean)).label)
+                    MenuRow(7, R.string.h07, s[CareKeys.h(7)] ?: "M", onClick = frothTemp)
+                    MenuRow(8, R.string.h08, hd?.let { "hd $it" } ?: "—", last = true, onClick = hardness)
                 }
             }
         }
@@ -287,8 +316,30 @@ private fun CareHelp(vm: LuxeViewModel, s: Map<String, String>, topic: String, o
             stringResource(R.string.ob_date_1, due), stringResource(R.string.ob_date_2),
         )
         "clean" -> stringResource(R.string.care_clean) to listOf(R.string.care_clean_1, R.string.care_clean_2, R.string.care_clean_3, R.string.care_clean_4).map { stringResource(it) }
-        "descale" -> stringResource(R.string.care_descale) to listOf(R.string.care_descale_1, R.string.care_descale_2, R.string.care_descale_3, R.string.care_descale_4, R.string.care_descale_5).map { stringResource(it) }
-        else -> stringResource(R.string.care_menu) to listOf(R.string.care_menu_1, R.string.care_menu_2, R.string.care_menu_3, R.string.care_menu_4).map { stringResource(it) }
+        "descale" -> stringResource(R.string.care_descale) to (
+            if (profile.isMini) listOf(R.string.care_descale_1, R.string.care_descale_2_mini, R.string.care_descale_3_mini)
+            else listOf(R.string.care_descale_1, R.string.care_descale_2, R.string.care_descale_3, R.string.care_descale_4, R.string.care_descale_5)
+            ).map { stringResource(it) }
+        else -> stringResource(R.string.care_menu) to buildList {
+            when {
+                profile.model == MachineModel.ES301 -> {
+                    add(stringResource(R.string.care_menu_1_es301))
+                    add(stringResource(R.string.care_menu_2_mini, 7))
+                }
+                profile.isMini -> {
+                    add(stringResource(R.string.care_menu_1_plus))
+                    add(stringResource(R.string.care_menu_2_mini, 8))
+                }
+                else -> {
+                    add(stringResource(R.string.care_menu_1))
+                    add(stringResource(R.string.care_menu_2))
+                }
+            }
+            add(stringResource(R.string.care_menu_3))
+            add(stringResource(R.string.care_menu_4))
+            if (profile.hasTempButton) add(stringResource(R.string.care_h06_button_hint))
+            if (profile.isMini && profile.frothMode == FrothMode.AUTO) add(stringResource(R.string.care_froth_temp_tip))
+        }
     }
     val key = when (topic) { "filter" -> CareKeys.FILTER; "clean" -> CareKeys.CLEAN; "descale" -> CareKeys.DESCALE; else -> null }
     val clipRev = ClipAssets.revision
@@ -298,7 +349,7 @@ private fun CareHelp(vm: LuxeViewModel, s: Map<String, String>, topic: String, o
             Modifier.weight(1f).fillMaxHeight().glass(24.dp).padding(start = 22.dp, end = 18.dp, top = 16.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Lab(stringResource(R.string.care_help_from, profile.model.code))
+            Lab(stringResource(R.string.care_help_from, profile.code))
             H(title, 26.sp, maxLines = 1)
             Column(
                 Modifier.weight(1f).fadeBottom(.88f).verticalScroll(rememberScrollState()),
@@ -328,6 +379,13 @@ private fun CareHelp(vm: LuxeViewModel, s: Map<String, String>, topic: String, o
                 Clip("setup_06", profile.model, 660f, 792f, playing = true, modifier = Modifier.fillMaxSize())
             }
         }
+        // Community layer, kept beside the manual's steps and labelled: the manual has no error codes
+        // (tip from the owner's Reddit thread, 2026-12-15).
+        if (topic == "clean") {
+            Column(Modifier.width(260.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                NoteCard(stringResource(R.string.care_clean_tip), size = 15.sp)
+            }
+        }
     }
 }
 
@@ -354,8 +412,9 @@ private fun ColumnScope.MenuRow(n: Int, label: Int, value: String, last: Boolean
 /** "0.1.57" for a release's version code, in the same form as this build's versionName. */
 private fun versionLabel(code: Int) = BuildConfig.VERSION_NAME.substringBeforeLast('.') + ".$code"
 
+@Composable
 private fun clock(ms: Long): String =
-    Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm"))
+    formatClockTime(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalTime(), LocalAppLocale.current, LocalClock24h.current)
 
 /** App version and updates: "Cerca aggiornamenti", plus what the 4-hour check found. */
 @Composable
@@ -374,6 +433,7 @@ private fun UpdateRow(s: Map<String, String>) {
             ?: stringResource(R.string.upd_idle)
         UpdateState.Checking -> stringResource(R.string.upd_checking)
         is UpdateState.UpToDate -> stringResource(R.string.upd_up_to_date, clock(u.atMs))
+        is UpdateState.Available -> stringResource(R.string.upd_available, versionLabel(u.release.code))
         is UpdateState.Downloading -> stringResource(R.string.upd_downloading, versionLabel(u.release.code), (u.progress * 100).toInt())
         is UpdateState.Ready -> stringResource(R.string.upd_ready, versionLabel(u.release.code))
         is UpdateState.Installing -> stringResource(R.string.upd_installing, versionLabel(u.release.code))
@@ -381,7 +441,7 @@ private fun UpdateRow(s: Map<String, String>) {
     }
     // First, so the row never cuts it off.
     if (tokenExp != null) line = stringResource(R.string.upd_token_exp, roastLabel(tokenExp.toEpochDay())) + " · " + line
-    val warn = state is UpdateState.Failed || state is UpdateState.Ready || tokenExp != null
+    val warn = state is UpdateState.Failed || state is UpdateState.Ready || state is UpdateState.Available || tokenExp != null
 
     Row(
         Modifier.fillMaxWidth().height(52.dp).glass(22.dp).padding(start = 18.dp, end = 6.dp),
@@ -393,7 +453,10 @@ private fun UpdateRow(s: Map<String, String>) {
             Txt(line, size = 14.sp, color = if (warn) c.acc else c.mute, maxLines = 1, minSize = 11.sp)
         }
         val ready = (state as? UpdateState.Ready) ?: (state as? UpdateState.Failed)?.ready
-        if (ready != null) {
+        val available = state as? UpdateState.Available
+        if (available != null) {
+            Cta(stringResource(R.string.upd_download), Modifier.width(196.dp), height = 40.dp, fontSize = 15.sp) { Updater.openInBrowser(ctx, available.release) }
+        } else if (ready != null) {
             Cta(stringResource(R.string.upd_install), Modifier.width(196.dp), height = 40.dp, fontSize = 15.sp) { Updater.install(ctx, ready) }
         } else {
             val busy = state is UpdateState.Checking || state is UpdateState.Downloading || state is UpdateState.Installing

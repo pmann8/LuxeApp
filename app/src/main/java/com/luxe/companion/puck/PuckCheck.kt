@@ -101,7 +101,7 @@ object PuckCheck {
     }
 
     private fun prompt(stage: String, context: String, lang: String): String {
-        val outLang = if (lang == "it") "Italian" else "English"
+        val outLang = com.luxe.companion.ui.theme.langEnglishName(lang)
         return """
 You are an espresso specialist. Inspect this portafilter photo (Ninja Luxe Café machine).
 Stage: ${if (stage == "before") "BEFORE brewing, ground and tamped coffee bed" else "AFTER brewing, spent espresso puck"}.

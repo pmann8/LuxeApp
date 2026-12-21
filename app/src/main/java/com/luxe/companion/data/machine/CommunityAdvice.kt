@@ -21,6 +21,8 @@ object CommunityAdvice {
         Drink(id, name, Category.COMMUNITY, DrinkKind.RECIPE, froth = froth, community = meta)
 
     private const val DOUBLE = "espresso_double"
+    private const val COLD_BREW = "filter_cold_brew"
+    private const val OVER_ICE = "filter_over_ice"
 
     val RECIPES: List<Drink> = listOf(
         r("cr_cortado", R.string.drink_cr_cortado, Froth.THIN, CommunityRecipe(DOUBLE, 50)),
@@ -48,5 +50,27 @@ object CommunityAdvice {
         r("cr_matcha_hot", R.string.drink_cr_matcha_hot, Froth.STEAMED, CommunityRecipe(tagRes = R.string.tag_hot_milk)),
         r("cr_matcha_iced", R.string.drink_cr_matcha_iced, Froth.COLD_FOAM, CommunityRecipe(tagRes = R.string.tag_cold_foam)),
         r("cr_matcha_cloud", R.string.drink_cr_matcha_cloud, Froth.COLD_FOAM, CommunityRecipe(tagRes = R.string.tag_cold_foam)),
+        // Second batch (2026-12-21) from the same catalogue, adapted to the rule above: the catalogue's cookie butter
+        // (spread in the jug), cheesecake and pumpkin foams (pudding mix / purée in the jug) and salted caramel foam
+        // (syrup in the jug) keep their flavourings in the cup, or folded into the foam after frothing. The filter
+        // drinks use a filter base, so MachineProfile.supports hides them where that style is missing (Cold Brew on
+        // the ES501 and the Minis).
+        r("cr_cookie_butter", R.string.drink_cr_cookie_butter, Froth.THIN, CommunityRecipe(DOUBLE, 180)),
+        r("cr_white_mocha", R.string.drink_cr_white_mocha, Froth.THIN, CommunityRecipe(DOUBLE, 180)),
+        r("cr_pistachio_latte", R.string.drink_cr_pistachio_latte, null, CommunityRecipe(DOUBLE, 180)),
+        r("cr_dirty_matcha", R.string.drink_cr_dirty_matcha, null, CommunityRecipe(DOUBLE, 170)),
+        r("cr_proffee", R.string.drink_cr_proffee, null, CommunityRecipe(DOUBLE, tagRes = R.string.tag_protein)),
+        r("cr_espresso_martini", R.string.drink_cr_espresso_martini, null, CommunityRecipe(DOUBLE, tagRes = R.string.tag_cocktail)),
+        r("cr_maple_latte", R.string.drink_cr_maple_latte, Froth.THIN, CommunityRecipe(DOUBLE, 180)),
+        r("cr_cheesecake_foam", R.string.drink_cr_cheesecake_foam, Froth.COLD_FOAM, CommunityRecipe(DOUBLE, tagRes = R.string.tag_cold_foam)),
+        r("cr_vietnamese_iced", R.string.drink_cr_vietnamese_iced, null, CommunityRecipe(COLD_BREW, tagRes = R.string.tag_cold_brew)),
+        r("cr_salted_caramel_cold", R.string.drink_cr_salted_caramel_cold, Froth.COLD_FOAM, CommunityRecipe(OVER_ICE, tagRes = R.string.tag_over_ice)),
+        r("cr_pumpkin_cream", R.string.drink_cr_pumpkin_cream, Froth.COLD_FOAM, CommunityRecipe(COLD_BREW, tagRes = R.string.tag_cold_brew)),
+        r("cr_vanilla_sweet_cold_brew", R.string.drink_cr_vanilla_sweet_cold_brew, Froth.COLD_FOAM, CommunityRecipe(COLD_BREW, tagRes = R.string.tag_cold_brew)),
+        r("cr_lavender_oat", R.string.drink_cr_lavender_oat, Froth.THIN, CommunityRecipe(DOUBLE, 180)),
+        r("cr_cinnamon_dolce", R.string.drink_cr_cinnamon_dolce, Froth.THIN, CommunityRecipe(DOUBLE, 180)),
+        r("cr_iced_mocha", R.string.drink_cr_iced_mocha, null, CommunityRecipe(DOUBLE, 180)),
+        r("cr_flat_white_cafe", R.string.drink_cr_flat_white_cafe, Froth.THIN, CommunityRecipe(DOUBLE, 120)),
+        r("cr_irish_cream", R.string.drink_cr_irish_cream, Froth.THIN, CommunityRecipe(DOUBLE, 150)),
     )
 }
